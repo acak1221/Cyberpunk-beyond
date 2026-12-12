@@ -10,6 +10,15 @@ module.exports = async function shellFeatures({ check, device, BASE, wait, until
     await page.goto(BASE); await wait(400);
     await page.click('.topbar [data-view="settings"]'); await wait(300);
     if (!/#\/settings/.test(page.url())) fail('the gear does not open #/settings: ' + page.url());
+    // The real device may have no vibration API. Check that the app hides unsupported controls,
+    // then expose the capability on that test page only so the range and storage path are still exercised.
+    if (!(await page.evaluate(() => 'vibrate' in navigator))) {
+      if (await page.locator('[data-haptic-level], [data-haptics]').count()) fail('unsupported haptic controls are shown');
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'vibrate', { configurable: true, value: () => false });
+        App.render();
+      });
+    }
     for (const [sel, name] of [['[data-ui-style="board"]', 'the «Досье» look'], ['[data-ui-style="cyber"]', 'the cyber look'], ['[data-ui-theme="black"]', 'the black theme'], ['[data-haptic-level]', 'the vibration strength'], ['[data-dice-volume]', 'the dice volume'], ['[data-set="erase-open"]', 'the erase button'], ['[data-action="lang"][data-lang="en"]', 'the language']]) {
       if (!(await page.locator(sel).first().count())) fail('the page has no ' + name);
     }

@@ -225,8 +225,8 @@ await writeFile(path.join(out, '.nojekyll'), '');
 // without the network (VIEWS).
 await writeFile(path.join(out, '404.html'), `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Night City // RED</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#11110f;color:#e8e6e1;font:16px system-ui,sans-serif}a{color:#ff5a4f}</style></head><body><p><a href="./">Night City // RED</a></p><script>
 (function(){var views=${JSON.stringify(views)},parts=location.pathname.split('/').filter(Boolean),at=-1;
-for(var i=0;i<parts.length;i++)if(views.indexOf(decodeURIComponent(parts[i]))>=0){at=i;break}
-var base=at>=0?parts.slice(0,at):(/\.github\.io$/.test(location.hostname)&&parts.length?parts.slice(0,1):[]);
+for(var i=0;i<parts.length;i++){var name=parts[i];try{name=decodeURIComponent(name)}catch(e){continue}if(views.indexOf(name)>=0){at=i;break}}
+var base=at>=0?parts.slice(0,at):(location.hostname.endsWith('.github.io')&&parts.length?parts.slice(0,1):[]);
 var route=at>=0?'#/'+parts.slice(at).join('/'):location.hash;
 var target='/'+base.join('/')+(base.length?'/':'')+location.search+(location.hash||route);
 document.querySelector('a').href=target;if(target!==location.pathname+location.search+location.hash)location.replace(target)})();

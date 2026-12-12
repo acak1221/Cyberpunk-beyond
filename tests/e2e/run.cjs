@@ -23,11 +23,26 @@ const campaign = { id: 'k1', name: 'Job', notes: '', round: 1, turnIndex: 0, ros
 async function main() {
   const playwright = optional('playwright');
   if (!playwright) { console.error('Playwright is not installed: npm install --no-save playwright && npx playwright install chromium'); process.exit(2); }
+  const engine = process.env.E2E_BROWSER || 'chromium';
+  if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('E2E_BROWSER must be chromium, firefox or webkit');
+  // Compare the bundle against its own inputs, even when someone keeps editing during a long browser run.
+  const readSite = f => fs.readFileSync(path.join(ROOT, 'site', f), 'utf8');
+  const sourceCSS = [...readSite('index.html').matchAll(/<link rel="stylesheet" href="([^":?]+\.css)">/g)].map(m => readSite(m[1])).join('\n');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ncred-e2e-'));
+  const cleanup = [];
+  try {
+    await runChecks({ playwright, engine, sourceCSS, out, cleanup });
+  } finally {
+    for (const f of cleanup.reverse()) { try { await f(); } catch {} }
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+}
+
+async function runChecks({ playwright, engine, sourceCSS, out, cleanup }) {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build.mjs'), out], { stdio: 'pipe' });
   const port = await freePort(), BASE = `http://127.0.0.1:${port}/`;
   const server = spawn(process.execPath, [path.join(ROOT, 'scripts', 'serve.mjs'), out, '--port', String(port)], { stdio: 'ignore' });
-  const cleanup = [() => server.kill()];
+  cleanup.push(() => server.kill());
   let brokerUrl = null;
   // What the broker is given on the subtopic of a shown run: the bytes any member of the room could read off the wire.
   const runBytes = [];
@@ -43,8 +58,6 @@ async function main() {
   }
   if (!(await until(() => fetch(BASE).then(r => r.ok)))) throw new Error('the preview server did not start');
 
-  const engine = process.env.E2E_BROWSER || 'chromium';
-  if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('E2E_BROWSER must be chromium, firefox or webkit');
   const selected = (process.env.E2E_ONLY || '').split('|').map(s => s.trim()).filter(Boolean);
   const matches = name => !selected.length || selected.some(part => name.includes(part));
   const browser = await playwright[engine].launch();
@@ -2202,7 +2215,8 @@ async function main() {
     if ((await hist(page)).length !== h0 + 1) fail('Scanner did not roll while jacked out');
     if (((await run(page, 'nc1')).used || 0) !== 0) fail('Scanner spent a NET Action');
     // Jack In starts a turn; the total on the button is what is rolled (own modifier included).
-    await page.click('[data-nc-act="jack-in"]'); await wait(200);
+    // Keyboard activation puts focus on the button even on platforms that do not focus a button on pointer clicks.
+    await page.locator('[data-nc-act="jack-in"]').press('Enter'); await wait(200);
     if (!(await page.locator('[data-nc-act="jack-out"]').count()) || (await run(page, 'nc1')).jackedIn !== true) fail('Jack In did not set the flag');
     if (await page.evaluate(() => document.activeElement?.dataset?.ncAct) !== 'jack-out') fail('the focus was lost after Jack In');
     await setField(page, '[data-nc-mod]', 3); await wait(100);
@@ -2258,7 +2272,7 @@ async function main() {
     await small(page, 'console and card 390');
     // Jack Out: no dialog, does what it did, and «Отменить» brings the run back.
     const usedBeforeOut = (await run(page, 'nc1')).used || 0;
-    await page.click('[data-nc-act="jack-out"]'); await wait(300);
+    await page.locator('[data-nc-act="jack-out"]').press('Enter'); await wait(300);
     if (await page.evaluate(() => document.activeElement?.dataset?.ncAct) !== 'jack-in') fail('the focus was lost after Jack Out');
     const out = await run(page, 'nc1');
     // Jack Out is a NET Action too: the flag goes, the counter takes one more.
@@ -2321,13 +2335,16 @@ async function main() {
     const chips = await page.$$eval('[data-nx-strip] [data-nx-act="skip"]', els => els.map(e => e.dataset.nxKey + ':' + e.getAttribute('aria-checked')));
     if (chips.join() !== 'extra-program-worm:true,extra-program-speedy-gonzalvez:true') fail('the strip switches are not Worm and Speedy Gonzalvez, on: ' + chips.join());
     // Net speed: Interface 4 + 2, no NET Action.
+    const centerControl = selector => page.locator(selector).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await centerControl('[data-nx-act="speed-roll"]');
     await page.click('[data-nx-act="speed-roll"]'); await wait(250);
     if (!(await hist(page)).some(l => l === 'Speed (Interface 4 + Speedy Gonzalvez 2)')) fail('the speed roll is not in the history with its label: ' + JSON.stringify((await hist(page)).slice(0, 3)));
     if (((await ch(page, 'fx1')).extra.roleTools.netrunner.values.used || 0) !== 0) fail('the speed roll spent a NET Action');
     // A booster off for one roll: named in the label, spent by that roll.
-    await page.click('[data-nx-key="extra-program-worm"]'); await wait(150);
+    await page.locator('[data-nx-key="extra-program-worm"]').press('Space'); await wait(150);
     if (await page.getAttribute('[data-nx-key="extra-program-worm"]', 'aria-checked') !== 'false') fail('the Worm switch did not go off');
     if (await page.evaluate(() => document.activeElement?.dataset?.nxFocus) !== 'sk-extra-program-worm') fail('the focus was lost after a switch');
+    await centerControl('[data-netrun-roll="Backdoor"]');
     await page.click('[data-netrun-roll="Backdoor"]'); await wait(250);
     if (!(await hist(page)).some(l => /^Backdoor \(Interface 4; Worm (off|выкл\.)\)$/.test(l))) fail('the roll with Worm off is not labelled: ' + JSON.stringify((await hist(page)).slice(0, 3)));
     if (await page.getAttribute('[data-nx-key="extra-program-worm"]', 'aria-checked') !== 'true') fail('the switch was not spent by the roll');
@@ -2648,7 +2665,7 @@ async function main() {
   await require('./parts/archive-recovery.cjs')({ check, device, BASE, axeAt });
   await require('./parts/shell-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
   await require('./parts/ported-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
-  await require('./parts/load-features.cjs')({ check, device, BASE, wait, until, withInstalledApp });
+  await require('./parts/load-features.cjs')({ check, device, BASE, wait, until, withInstalledApp, sourceCSS });
 
   const axePath = (() => { try { return require.resolve('axe-core/axe.min.js'); } catch { return null; } })();
   if (!axePath) skip('accessibility rules (axe)', 'axe-core is not installed');
@@ -2666,11 +2683,9 @@ async function main() {
     }
   });
 
-  for (const f of cleanup.reverse()) { try { await f(); } catch {} }
-  fs.rmSync(out, { recursive: true, force: true });
   if (!results.length) throw new Error('No checks matched E2E_ONLY');
   const failed = results.filter(r => r.problems.length), skipped = results.filter(r => r.skipped);
   console.log(`\n${results.length - failed.length - skipped.length} passed, ${failed.length} failed, ${skipped.length} skipped`);
-  process.exit(failed.length ? 1 : 0);
+  process.exitCode = failed.length ? 1 : 0;
 }
-main().catch(e => { console.error(e); process.exit(1); });
+main().then(() => process.exit(process.exitCode || 0), e => { console.error(e); process.exit(1); });

@@ -1,8 +1,18 @@
 /* The checks of how the page loads: the skeleton before the script, and the lazily loaded screens (scripts/chunks.mjs,
    site/lazy-chunks.js), online, with a broken network and offline. Loaded by run.cjs, which passes what it owns. */
-module.exports = async function loadFeatures({ check, device, BASE, wait, until, withInstalledApp }) {
+module.exports = async function loadFeatures({ check, device, BASE, wait, until, withInstalledApp, sourceCSS }) {
   const realHeading = page => page.evaluate(() => { const h = document.querySelector('#app .content h1'); return !!h && !document.querySelector('#app .nc-lazy') ? h.textContent.trim() : ''; });
   const onBody = page => page.evaluate(() => document.activeElement === document.body || !document.activeElement);
+
+  await check('direct link: a first visit to a nested GM tab loads the same route on the preview server', async fail => {
+    const { ctx, page } = await device({ width: 390 });
+    try {
+      await page.goto(BASE + 'gm/market?visit=1', { waitUntil: 'commit' });
+      await page.waitForSelector('html:not(.nc-css) [data-gm-hub][data-tab="market"]', { timeout: 6000 });
+      if (page.url() !== BASE + '?visit=1#/gm/market') fail('query or route changed: ' + page.url());
+      for (const e of page.errs) fail(e);
+    } finally { await ctx.close(); }
+  });
 
   await check('first paint: slow styles keep the loading screen visible and floating controls out of the tab order', async fail => {
     const { ctx, page } = await device({ width: 390 });
@@ -63,9 +73,6 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until,
   await check('bundled CSS: the browser reads the same rules, in the same order as the source stylesheets', async fail => {
     const { ctx, page } = await device({ width: 390 });
     try {
-      const fs = require('node:fs'), path = require('node:path');
-      const read = f => fs.readFileSync(path.join(__dirname, '../../../site', f), 'utf8');
-      const source = [...read('index.html').matchAll(/<link rel="stylesheet" href="([^":?]+\.css)">/g)].map(m => read(m[1])).join('\n');
       await page.goto(BASE);
       await page.waitForFunction(() => Array.from(document.styleSheets).some(s => s.href?.includes('nc-red.css?')));
       const diff = await page.evaluate(css => {
@@ -77,7 +84,7 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until,
           if (expected.cssRules[i].cssText !== got[i].cssText) return 'changed rule ' + i + ' (' + expected.cssRules[i].cssText.slice(0, 80) + ')';
         }
         return '';
-      }, source);
+      }, sourceCSS);
       if (diff) fail(diff);
     } finally { await ctx.close(); }
   });

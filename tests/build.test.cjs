@@ -156,6 +156,9 @@ test('the 404 page turns a deep path into the matching hash route under the same
   assert.equal(go('me.github.io','/Cyberpunk-beyond/room/K7RQ-M2XA-PZ9E'),'/Cyberpunk-beyond/#/room/K7RQ-M2XA-PZ9E');
   assert.equal(go('example.app','/rules','?x=1'),'/?x=1#/rules');
   assert.equal(go('me.github.io','/Cyberpunk-beyond/missing.png'),'/Cyberpunk-beyond/');
+  assert.equal(go('mygithubXio','/missing.png'),'/');
+  assert.equal(go('me.github.io','/Cyberpunk-beyond/%zz'),'/Cyberpunk-beyond/');
+  assert.equal(go('me.github.io','/Cyberpunk-beyond/gm/market','?visit=1'),'/Cyberpunk-beyond/?visit=1#/gm/market');
  }finally{fs.rmSync(out,{recursive:true,force:true})}
 });
 
