@@ -1,0 +1,7 @@
+# Source tests, bundle hashes and the offline cache must agree on every OS.
+* text=auto eol=lf
+
+*.woff2 binary
+*.png binary
+*.ico binary
+*.pdf binary
