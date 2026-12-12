@@ -164,7 +164,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .75); }
   .topbar-left { min-width: 0; }
   .topbar { gap: 8px; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
+/* Any positive transition duration on * animates even the initial change
+   from hidden to visible, delaying keyboard access while the app loads. */
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; } }
 
 /* App-specific dashboard components */
 .sidebar-label { padding: 0 10px; color: #7e7975; font-size: 9px; font-weight: 800; letter-spacing: .17em; }
@@ -434,12 +436,30 @@ kbd { color: #77716b; font: inherit; }
 .store-issue{max-width:1100px;margin:0 auto;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;color:#f4e7d6;font:13px/1.5 var(--body,Inter,system-ui,sans-serif)}
 .store-issue p{margin:0;flex:1 1 320px}
 .store-issue-actions{display:flex;gap:8px;flex-wrap:wrap}
-.pwa-toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:1000;display:flex;align-items:center;gap:12px;max-width:calc(100vw - 32px);padding:12px 14px;color:#f4e7d6;background:#1d1a17;border:1px solid var(--red,#e6463c);box-shadow:0 10px 30px rgba(0,0,0,.45);font:13px/1.4 var(--body,Inter,system-ui,sans-serif);transform:translate(-50%,150%);opacity:0;transition:transform .25s ease,opacity .25s ease;pointer-events:none}
-.pwa-toast.visible{transform:translate(-50%,0);opacity:1;pointer-events:auto}
-.pwa-toast .btn{padding:8px 12px}
-.pwa-toast-close{background:none;border:0;color:inherit;font-size:20px;line-height:1;cursor:pointer;padding:0 4px}
-.pwa-chip{position:fixed;right:max(12px,env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:999;min-height:36px;padding:6px 14px;color:#fff;background:var(--red,#e6463c);border:0;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.35);font:600 13px var(--body,Inter,system-ui,sans-serif);cursor:pointer}
+.pwa-toast{position:fixed;left:0;right:0;margin-inline:auto;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:1000;display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100vw - 32px);padding:12px 14px;color:#f4e7d6;background:#1d1a17;border:1px solid var(--red,#e6463c);box-shadow:0 10px 30px rgba(0,0,0,.45);font:13px/1.4 var(--body,Inter,system-ui,sans-serif);transform:translateY(150%);opacity:0;transition:transform .25s ease,opacity .25s ease;pointer-events:none}
+.pwa-toast.visible{transform:translateY(0);opacity:1;pointer-events:auto}
+.pwa-toast span{min-width:0;overflow-wrap:anywhere}
+.pwa-toast .btn{flex:none;padding:8px 12px;min-height:44px}
+.pwa-toast-close{flex:none;width:44px;height:44px;background:none;border:0;color:inherit;font-size:20px;line-height:1;cursor:pointer;padding:0 4px}
+@media (max-width:540px){
+  .pwa-toast{gap:4px;padding:4px 2px 4px 10px}
+  .pwa-toast .btn{padding:6px 8px}
+  body:has(.qd-fab:not([hidden])) .pwa-toast{max-width:calc(100vw - 84px);right:64px}
+  body:has(.qd-fab:not([hidden])):has(:where(.qd-fab.qd-left,.sheet-dock)) .pwa-toast{left:64px;right:0}
+  body:has(.to-top:not([hidden])) .pwa-toast.visible{bottom:calc(132px + env(safe-area-inset-bottom,0px));left:0;right:0;max-width:calc(100vw - 24px)}
+}
+@media screen and (max-width:540px){
+  /* The expanded Dossier HUD can fill the lower half of a short screen. Keep the
+     update above the page until the HUD collapses, preserving skip-link tab order. */
+  html.ui-board body:has(.sheet-dock:not(.dock-compact)):has(> .pwa-toast.visible,> .pwa-chip){display:flex;flex-direction:column}
+  html.ui-board body:has(.sheet-dock:not(.dock-compact)) > :is(.pwa-toast.visible,.pwa-chip){position:static;order:-1;align-self:center;max-width:calc(100vw - 24px);margin-block:calc(6px + env(safe-area-inset-top,0px)) 6px}
+}
+.pwa-chip{position:fixed;right:max(12px,env(safe-area-inset-right,0px));bottom:calc(24px + env(safe-area-inset-bottom,0px));z-index:999;min-height:44px;padding:6px 14px;color:#fff;background:var(--red-dark,#9e292a);border:0;border-radius:999px;box-shadow:0 6px 18px rgba(0,0,0,.35);font:600 13px var(--body,Inter,system-ui,sans-serif);cursor:pointer;transition-property:color,background-color}
+body:has(.qd-fab:not([hidden],.qd-left)) .pwa-chip{right:max(76px,env(safe-area-inset-right,0px))}
+body:has(.to-top:not([hidden])) .pwa-chip{right:max(120px,env(safe-area-inset-right,0px))}
 @media (max-width:960px){.pwa-chip{bottom:calc(76px + env(safe-area-inset-bottom,0px))}}
+body:has(> #app[inert]) > :is(.pwa-toast,.pwa-chip){visibility:hidden}
+@media print{.pwa-chip{display:none!important}}
 /* Scenario plan (Beat Chart) on the campaign page */
 .beat-build{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:12px 0}.beat-build .field{flex:0 0 120px;margin:0}.beat-build .btn{min-height:44px}
 .beat-status{margin:8px 0;padding:10px 12px;font-size:12px;border-left:3px solid var(--border)}.beat-status.good{border-color:#5fae7b}.beat-status.warn{border-color:#e5a964;color:#f0d1ac;background:#352722}

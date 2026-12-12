@@ -37,6 +37,12 @@ test('read: the tiles are taken from the menu the app drew: groups, icons, marke
   assert.equal(g[1].items[0].view, 'settings');
   eq(M.read({ querySelector: () => null }, 'ru'), []);
   assert.equal(M.read(root, 'en')[1].label, 'Settings');
+  const row = side.querySelectorAll();
+  row[0].textContent = 'Приложение';
+  side.querySelectorAll = () => [row[0],row[2],row[3]];
+  const app = M.read(root,'ru');
+  assert.equal(app.length, 1, 'settings fits next to the release notes in the existing app group');
+  eq(app[0].items.map(i=>i.view), ['news','settings']);
   void doc;
 });
 
@@ -64,6 +70,54 @@ test('open: a modal dialog with a name; the page behind is inert; the menu butto
   assert.equal(s.menus.every(b => b.attrs['aria-expanded'] === 'false'), true);
   assert.equal(s.doc.activeElement, s.opener, 'the focus goes back to the button that opened it');
   assert.equal(s.M.close(), false);
+});
+
+test('menu controls name the live dialog and do not point to a removed sheet after closing', () => {
+  const s = sheet(); s.M.open(s.opener);
+  assert.ok(s.menus.every(m => m.attrs['aria-controls'] === 'more-sheet' && m.attrs['aria-haspopup'] === 'dialog'));
+  s.M.close();
+  assert.ok(s.menus.every(m => !m.hasAttribute('aria-controls') && m.attrs['aria-expanded'] === 'false'));
+});
+
+test('a new header button still receives focus after a redraw, a hidden phone button does not after rotating', () => {
+  const s = sheet(), top = s.doc.el('button');
+  top.isConnected = true;
+  s.doc.queries['.menu-toggle'] = top;
+  s.opener.classList.add('menu-toggle');
+  s.M.open(s.opener); s.opener.isConnected = false; s.M.close();
+  assert.equal(s.doc.activeElement, top, 'the replacement top button, not the bottom bar');
+  s.M.open(top); top.getClientRects = s.bottom.getClientRects = () => []; s.M.close();
+  assert.equal(s.doc.activeElement, s.main, 'hidden buttons are not focus targets');
+});
+
+test('a redraw keeps the scroller in place and reveals a focused tile if the layout moves it', () => {
+  const s = sheet(); s.M.open(s.opener);
+  let version = 0;
+  s.win.RoleMode = { switchHTML: () => '<div>role ' + (++version) + '</div>' };
+  const el = s.tile(), body = s.doc.el(), tile = s.doc.el('button');
+  body.parent = el; tile.parent = body; body.scrollTop = 132;
+  body.getBoundingClientRect = () => ({ top:80, bottom:320 });
+  let y = 140;
+  tile.getBoundingClientRect = () => ({ top:y, bottom:y+76 });
+  tile.dataset.moreView = 'news';
+  el.queries['.more-body'] = body;
+  el.queries['[data-more-view="news"]'] = tile;
+  s.doc.activeElement = tile;
+  Object.defineProperty(el, 'innerHTML', { set() { body.scrollTop = 0; } });
+  s.M.refresh(); assert.equal(body.scrollTop, 132, 'no jump on an unrelated render');
+  y = 350; s.M.refresh(); assert.ok(body.scrollTop >= 238, 'scroll down inside the sheet');
+  y = 30; const before = body.scrollTop; s.M.refresh(); assert.ok(body.scrollTop <= before - 50, 'scroll back up');
+});
+
+test('an unrelated app render does not rebuild the menu under a scrolling finger', () => {
+  const s = sheet(); s.M.open(s.opener);
+  let replaced = 0;
+  Object.defineProperty(s.tile(), 'innerHTML', { set() { replaced++; } });
+  s.M.refresh();
+  assert.equal(replaced, 0);
+  s.win.RoleMode = { switchHTML: () => '<div>role changed</div>' };
+  s.M.refresh(); s.M.refresh();
+  assert.equal(replaced, 1, 'a real change redraws just once');
 });
 
 test('the focus falls back to the bottom bar button, then to the content, never to the page body', () => {

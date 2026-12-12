@@ -42,12 +42,17 @@ function keepPlace(screen){
  try{
   const same=lastScreen===screen;lastScreen=screen;
   if(!same||!doc?.querySelector||typeof win.scrollBy!=='function')return null;
+  // A modal (e.g. changing roles in More) has its own scroll. Moving the
+  // page cannot move a fixed dialog and would repeat the shift on each frame.
+  const app=doc.querySelector('#app');
+  if(app?.inert)return null;
   const root=doc.body,y=win.scrollY;
   const el=touched&&touched.isConnected&&Date.now()-touchedAt<4000&&touched.getClientRects?.().length?touched:null;
   const mark=el?markOf(el,root):null,top=el?el.getBoundingClientRect().top:0;
   let expected=null;
   const fix=()=>{
    try{
+    if(app?.inert)return;
     // Somebody else has scrolled since (a link to a section, «to the top»): leave it.
     if(expected!==null&&Math.abs(win.scrollY-expected)>1)return;
     const now=mark?root.querySelectorAll(mark.sel)[mark.index]:null;

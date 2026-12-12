@@ -57,6 +57,11 @@ test('the focus returns to the control that opened the drawer, the top button or
  const c=setup();c.focus(c.more);c.click({shell:'menu'});c.runTimers();c.more.isConnected=false;c.click({shell:'close'});assert.equal(c.active,c.toggle);
 });
 
+test('Escape from a fallback drawer returns to the opener even when it was the bottom button', () => {
+ const h=setup();h.focus(h.more);h.click({shell:'menu'});h.runTimers();
+ h.key('Escape');assert.equal(h.active,h.more);
+});
+
 test('the compact menu: the button flips nc-nav-mini and html.nav-mini, keeps the focus, and names itself',()=>{
  const h=setup({wide:true});
  assert.ok(!h.classes.has('nav-mini'));

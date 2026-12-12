@@ -141,14 +141,21 @@ function applyLock(){
 // Autofire lives in the combat tools; open it with this character's numbers filled in.
 function openAutofire(type){
  const c=global.App?.active?.()||lastCharacter,A=global.App;if(!A?.setView?.('combat'))return;
- setTimeout(()=>{
+ const fill=()=>{
+  // The tracker keeps tools folded until requested. The next render can replace all of their DOM.
+  const dock=global.document.querySelector('[data-combat-dock]');
+  if(dock&&!dock.querySelector('[data-cd-tool-body="autofire"]')){
+   if(!dock.querySelector('[data-cd-action="tool"]'))dock.querySelector('[data-cd-action="tools-toggle"]')?.click();
+   global.document.querySelector('[data-cd-action="tool"][data-tool="autofire"]')?.click();
+  }
   const doc=global.document,weapon=doc.querySelector('[data-af-weapon]'),box=weapon?.closest('details,section,.card')||weapon;
   const put=(sel,value)=>{const el=doc.querySelector(sel);if(el&&Number.isFinite(value)){el.value=String(value);fire(el,'input');fire(el,'change')}};
   if(weapon&&[...weapon.options].some(o=>o.value===type)){weapon.value=type;fire(weapon,'change')}
   if(c){put('[data-af-ref]',num(c.stats?.REF));put('[data-af-skill]',num(c.skills?.Autofire));if(typeof A.checkBonus==='function')put('[data-af-attack]',A.checkBonus(c,'REF',c.skills?.Autofire))}
   for(const d of [weapon,doc.querySelector('[data-af-ref]')])d?.closest?.('details')?.setAttribute('open','');
   box?.scrollIntoView?.({block:'start'});
- },80);
+ };
+ if(global.NCLazy?.afterView)global.NCLazy.afterView('combat',fill);else setTimeout(fill,80);
 }
 function fire(el,type){const E=global.Event;if(el&&typeof E==='function')el.dispatchEvent(new E(type,{bubbles:true}))}
 function setNext(kind,delta){
@@ -254,7 +261,12 @@ global.document.addEventListener('keydown',e=>{
  e.preventDefault();select(next.dataset.sheetTab,{scroll:false});global.document.querySelector(`.sheet-tabs [data-sheet-tab="${next.dataset.sheetTab}"]`)?.focus();
 });
 // HP, Luck and Humanity change through many sheet tools; refresh the small HUD after any edit.
-let hudTimer=0;const later=()=>{clearTimeout(hudTimer);hudTimer=setTimeout(()=>refreshHud(),0)};
+let hudTimer=0;const later=e=>{
+ // This read-only preview lives inside .sheet-extras. Replacing its DOM on each
+ // click or keystroke closes the disclosure, loses focus and erases the amount.
+ if(e?.target?.closest?.('[data-dt-budget]'))return;
+ clearTimeout(hudTimer);hudTimer=setTimeout(()=>refreshHud(),0)
+};
 global.document.addEventListener('change',e=>{const el=e.target;if(el?.hasAttribute?.('data-next-dv')){const value=Math.trunc(num(el.value));dv=DVS.some(x=>x[0]===value)?value:0}});
 for(const type of ['input','change','click'])global.document.addEventListener(type,later);
 try{global.matchMedia?.(WIDE)?.addEventListener?.('change',()=>apply())}catch{}
