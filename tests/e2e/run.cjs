@@ -2612,6 +2612,7 @@ async function main() {
     const found = await page.evaluate(sel => window.axe.run(document.querySelector(sel) || document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, resultTypes: ['violations'] }).then(r => r.violations.filter(v => ['critical', 'serious'].includes(v.impact)).map(v => v.id + ' (' + v.nodes.length + '): ' + v.nodes[0].target.join(' ').slice(0, 70))), selector);
     for (const v of found) fail(where + ': ' + v);
   };
+  await require('./parts/beyond.cjs')({ check, device, BASE, axeAt });
   await require('./parts/shell-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
   await require('./parts/ported-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
   await require('./parts/load-features.cjs')({ check, device, BASE, wait, until });

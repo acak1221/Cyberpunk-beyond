@@ -24,6 +24,86 @@ test('totals: lines are priced in order and the plan reports what is paid and wh
   assert.equal(SC.toggleText('en', p), 'Cart: 3 · 200 eb'); assert.equal(SC.toggleText('ru', p), 'Корзина: 3 · 200 eb');
 });
 
+test('a discount or markup changes which budget can cover a cart', () => {
+  const cart = cartOf(PISTOL), c = person({ cash: 60, gearBudget: 40 });
+  SC.setAdjust(cart, -20);
+  assert.equal(SC.pickMode(c, cart, CATALOG), 'gearBudget');
+  assert.equal(SC.alternative(c, cart, CATALOG), '');
+  SC.setAdjust(cart, 50);
+  assert.equal(SC.covers(c, cart, CATALOG, 'cash'), false);
+  assert.equal(SC.alternative(c, cart, CATALOG), 'split');
+});
+
+test('split payment uses fashion only where eligible, then gear, then cash, all in one checkout', () => {
+  const w = load();
+  vm.runInNewContext(read('wallet.js'), { window: w });
+  const shop = w.ShopCart, cart = cartOf(PISTOL, 'cyberware-biomonitor'), c = person({ cash: 100, gearBudget: 30, fashionBudget: 80 });
+  shop.setPrice(cart, shop.lineKey(cart.lines[1]), 60);
+  assert.equal(shop.setMode(cart, 'split'), true);
+  const p = shop.plan(c, cart, CATALOG, 'en');
+  assert.equal(p.ok, true);
+  assert.deepEqual(plain(p.lines.map(l => l.paidFrom)), [{gearBudget:30, cash:20}, {fashionBudget:60}]);
+  assert.deepEqual(plain(p.spent), { cash:20, gearBudget:30, fashionBudget:60 });
+  assert.equal(shop.sanitize(shop.serialize(cart), CATALOG).mode, 'split');
+  for (const lang of ['en', 'ru']) {
+    const html = shop.panelHTML({lang, buyer: c, plan: p, review:true});
+    assert.match(html, /data-cart-breakdown/);
+    assert.doesNotMatch(html, /undefined|NaN|null/);
+  }
+  const res = shop.checkout(c, cart, CATALOG, 'en', {confirmed:true, signature:p.signature});
+  assert.equal(res.ok, true);
+  assert.deepEqual(plain(shop.budgets(c)), {cash:80, gearBudget:0, fashionBudget:20});
+  assert.equal(c.extra.walletLog.length, 1);
+  assert.equal(c.extra.walletLog[0].delta, -20);
+  assert.equal(c.extra.items[0].purchase.mode, 'fashionBudget');
+  assert.equal(c.extra.weapons[0].purchase.total, 50);
+  assert.equal(c.humanity, 60);
+});
+
+test('ineligible money cannot hide a shortfall and changes to the split cancel a review even at the same total', () => {
+  const cart = cartOf(PISTOL), c = person({cash:10, gearBudget:30, fashionBudget:800});
+  cart.mode = 'split';
+  const plan = () => SC.plan(c, cart, CATALOG, 'ru');
+  const first = JSON.stringify(c);
+  assert.equal(plan().remaining,-10);
+  assert.equal(plan().ok,false);
+  assert.equal(SC.checkout(c,cart,CATALOG,'ru',{confirmed:true,signature:plan().signature}).ok,false);
+  assert.equal(JSON.stringify(c),first);
+  c.extra.cash = 30;
+  const ok = plan();
+  assert.equal(ok.ok,true);
+  c.extra.cash -= 5; c.extra.gearBudget += 5;
+  const before = JSON.stringify(c);
+  assert.equal(SC.checkout(c,cart,CATALOG,'ru',{confirmed:true,signature:ok.signature}).reason,'stale');
+  assert.equal(JSON.stringify(c),before);
+});
+
+test('split pricing is exact after rounding, and a late failure leaves all balances and items alone', () => {
+  const w = load(), shop = w.ShopCart, cart = cartOf(PISTOL, PISTOL, PISTOL, HEAVY);
+  const c = person({cash:120,gearBudget:90});
+  cart.mode = 'split'; shop.setAdjust(cart,-25);
+  const p = shop.plan(c,cart,CATALOG,'en');
+  assert.equal(p.total,188);
+  const buy = () => shop.checkout(c,cart,CATALOG,'en',{confirmed:true,signature:p.signature});
+  const old = w.EquipmentTools.purchase, before = JSON.stringify(c);
+  w.EquipmentTools.purchase = (...args) => args[1].id === HEAVY ? {ok:false} : old(...args);
+  assert.equal(buy().ok,false); assert.equal(JSON.stringify(c),before);
+  w.EquipmentTools.purchase = old;
+  assert.equal(buy().ok,true);
+  assert.equal(c.extra.weapons.reduce((n,rec)=>n+rec.purchase.total,0),188);
+  assert.equal(c.extra.cash,22); assert.equal(c.extra.gearBudget,0);
+});
+
+test('controller offers and reviews split only for the current buyer, including the receipt', () => {
+  const r = rig({people:[person({cash:30,gearBudget:25})]});
+  r.click('cart-add',{id:PISTOL}); r.click('cart-toggle');
+  assert.match(r.panel(),/value="split"/);
+  r.ctl.setMode('split'); r.click('cart-review');
+  assert.equal(r.ctl.state().review, true); assert.match(r.panel(), /data-cart-breakdown/);
+  r.click('cart-pay'); assert.equal(r.saved.length,1);
+  assert.match(r.panel(),/data-cart-breakdown/); assert.equal(r.world.people[0].extra.cash,5);
+});
+
 test('quantity limits: 1 to 50 per line, 50 lines per cart, per-room items start at their minimum', () => {
   const cart = cartOf(PISTOL), key = cart.lines[0].itemId + '||';
   SC.setQuantity(cart, key, 999, CATALOG); assert.equal(cart.lines[0].quantity, 50);
