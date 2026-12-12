@@ -24,6 +24,16 @@ const KEY='nc-news-seen',ARCHIVE_KEY='nightcity-red-v1';
 const BODY_MAX=800,URL_MAX=2000;
 
 const RELEASES=[
+ {n:15,date:'2026-12-13',title:{ru:'От создания персонажа до конца сессии',en:'From character creation to session recap'},items:[
+  {ru:'На главной можно вернуться к черновику, проверить здоровье и кошелёк персонажа или передать ход. Закрепите любимых персонажей, чтобы видеть их первыми.',en:'Resume a draft, check a character’s health and wallet or advance the turn from Home. Pin favorite characters to keep them at the top of your list.'},
+  {ru:'В быстром создании можно сравнить роли, отменить переброс и проверить лист перед сохранением. Если вы пропустили поле, мастер покажет его.',en:'Compare roles, undo a reroll and check your sheet before saving in the quick builder. It takes you straight to a field you missed.'},
+  {ru:'Поиск по Ctrl+K понимает обе раскладки клавиатуры. Выберите категорию и откройте нужную запись в каталоге или страницу книги.',en:'Search with Ctrl+K in either keyboard layout. Filter by category and jump straight to a catalog entry or a book page.'},
+  {ru:'В «Быстрых кубиках» можно сохранить до восьми бросков с названиями. Для проверки укажите сложность, чтобы увидеть шанс успеха. Сохранённые числа не меняются вместе с листом.',en:'Save up to eight named rolls in Quick dice. Enter a difficulty to see your chance of success. Saved numbers stay the same when the sheet changes.'},
+  {ru:'Корзину можно оплатить из нескольких бюджетов. Перед покупкой проверьте, сколько уйдёт на одежду и снаряжение из стартовых средств и сколько спишется из кошелька.',en:'Split a cart across budgets. Before you buy, check the amounts coming out of your starting fashion and gear funds and your wallet.'},
+  {ru:'На вкладке «Жизнь» видны неоплаченные месяцы и остаток после будущих трат. Жильё и образ жизни за месяц можно оплатить вместе. Деньги списываются только по кнопке оплаты.',en:'The Life tab shows unpaid months and your projected balance. You can pay for a month of housing and lifestyle together. Money only leaves your wallet when you choose to pay.'},
+  {ru:'В журнале кампании появился шаблон итогов сессии. Найдите записи по тексту, дате или типу и скачайте только выбранные записи в Markdown.',en:'Start with a session recap template in the campaign journal. Search by text, date or type and download just the matching entries as Markdown.'},
+  {ru:'При сбое сохранения можно скачать изменения до закрытия вкладки. В настройках видно, сколько места занимают архив и копии. Обновление приложения стало надёжнее при нескольких открытых вкладках.',en:'If saving fails, download your changes before closing the tab. Settings shows the space used by the archive and its copies. Updates work more reliably with multiple tabs open.'}
+ ]},
  // Release 14 is the new shell: navigation, home, settings and the sheet, combat and tools in one look.
  {n:14,date:'2026-11-16',title:{ru:'Новая оболочка',en:'A new shell'},items:[
   {ru:'Главная начинается с «Продолжить»: последний персонаж, кампания с текущим ходом и комната. Внизу — Главная, Персонажи, Бой, Кубики и «Ещё» со всеми разделами.',en:'Home starts with Continue: your last character, the campaign with the current turn and the room. The bottom bar has Home, Characters, Combat, Dice and More with every section.'},
