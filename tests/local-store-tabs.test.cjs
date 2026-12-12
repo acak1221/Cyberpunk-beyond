@@ -27,7 +27,7 @@ function browser({ quota = null, withLocks = true } = {}) {
     release(name) { const h = held.get(name); if (h) { held.delete(name); } if (queue.length) queue.shift()(); },
   };
   function tab(label, { lang = 'ru', applied = [] } = {}) {
-    const listeners = {}, timers = [], created = [], focused = [];
+    const listeners = {}, timers = [], created = [], focused = [], blobs = [];
     const localStorage = {
       getItem: k => data.has(k) ? data.get(k) : null,
       setItem(k, v) { if (quota && quota(k, v)) throw Error('quota'); data.set(k, String(v)); if (k === KEY) for (const o of tabs) if (o !== me) o.listeners.storage?.({ key: KEY, newValue: String(v), storageArea: o.win.localStorage }); },
@@ -37,17 +37,57 @@ function browser({ quota = null, withLocks = true } = {}) {
     const app = { inert: true, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
     const heading = { attrs: {}, hasAttribute(k) { return k in this.attrs; }, setAttribute(k, v) { this.attrs[k] = v; }, focus() { focused.push('h1'); } };
     const win = { localStorage, addEventListener(t, fn) { listeners[t] = fn; }, confirm: () => true, navigator: withLocks ? { locks } : {}, location: { reload() {} } };
-    const doc = { querySelector: s => s === 'h1' ? heading : null, addEventListener() {}, visibilityState: 'visible', createElement: () => { const a = { click() { created.push(a.download); }, remove() {} }; return a; }, body: { appendChild() {} } };
-    const ctx = { window: win, document: doc, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, JSON, Promise, Error, Date, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }, Blob };
+    const doc = win.document = { querySelector: s => s === 'h1' ? heading : null, addEventListener(t, fn) { listeners[t] = fn; }, visibilityState: 'visible', createElement: () => { const a = { click() { created.push(a.download); }, remove() {} }; return a; }, body: { appendChild() {} } };
+    const ctx = { window: win, document: doc, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, JSON, Promise, Error, Date, URL: { createObjectURL: blob => { blobs.push(blob); return 'blob:x'; }, revokeObjectURL() {} }, Blob };
     vm.runInNewContext(code, ctx);
     const calls = { scope: [], apply: [], ext: 0, aside: [] };
     const store = win.LocalStore.create({ app, status, language: () => lang, validate: x => !!x && Array.isArray(x.characters), isNewer: x => x?.schemaVersion > 1, apply: x => { calls.apply.push(x); applied.push(x); }, onScopeChange: s => calls.scope.push(s), onExternalChange: () => calls.ext++, onSetAside: id => calls.aside.push(id) });
-    const me = { label, store, status, app, calls, win, listeners, timers, focused, created, LocalStore: win.LocalStore, runTimers() { const t = timers.splice(0); for (const f of t) f(); }, click: action => status.listeners.click({ target: { closest: () => ({ dataset: { storeAction: action } }) } }) };
+    const me = { label, store, status, app, calls, win, listeners, timers, focused, created, blobs, LocalStore: win.LocalStore, runTimers() { const t = timers.splice(0); for (const f of t) f(); }, click: (action, storeEdit) => status.listeners.click({ target: { closest: () => ({ dataset: { storeAction: action, storeEdit } }) } }) };
     tabs.push(me);
     return me;
   }
   return { data, tab, locks, copies: () => [...data.keys()].filter(k => k.startsWith(OTHER)) };
 }
+
+test('a late lock abort after a reload cannot render the old page or reclaim the writer lock', async () => {
+  const b = browser(), A = b.tab('A'), B = b.tab('B');
+  A.store.start(); B.store.start(); B.runTimers(); await tick();
+  B.click('take-over'); // The rejection reaches the old document after pagehide in WebKit.
+  A.listeners.pagehide({ persisted: false });
+  await tick();
+  assert.deepEqual(A.calls.scope, ['local'], 'a closed document must not render into its replacement');
+  assert.equal(B.store.canEdit(), true);
+  B.listeners.pagehide({ persisted: false }); await tick();
+  const C = b.tab('C'); C.store.start(); C.runTimers(); await tick();
+  assert.equal(C.store.canEdit(), true, 'a closed document cannot queue another writer request');
+});
+
+test('a final pagehide saves and hands off the lock, skipping closed tabs and preserving cached pages', async () => {
+  const b = browser(), A = b.tab('A'), B = b.tab('B'), C = b.tab('C');
+  A.store.start(); B.store.start(); C.store.start(); B.runTimers(); C.runTimers(); await tick();
+  A.listeners.pagehide({ persisted: true }); await tick();
+  assert.equal(B.store.canEdit(), false, 'a cached page can return with its lock');
+  B.listeners.pagehide({ persisted: false });
+  const saving = A.store.save({ characters: [{ id: 'last' }] });
+  A.listeners.pagehide({ persisted: false }); await tick();
+  assert.deepEqual(plain(await saving), { ok: true });
+  assert.deepEqual(B.calls.scope, ['local', null], 'a queued grant cannot reopen a closed tab');
+  assert.equal(C.store.canEdit(), true);
+  assert.equal(C.calls.apply.at(-1).characters[0].id, 'last');
+});
+
+test('a late storage persistence result cannot redraw a replacement document', async () => {
+  for (const persisted of [false, true]) {
+    const A = browser().tab('A'), reports = [];
+    let finish;
+    A.win.navigator.storage = { persist: () => new Promise(resolve => { finish = resolve; }) };
+    A.LocalStore.create({ onPersistence: result => reports.push(result) }).start();
+    await tick();
+    A.listeners.pagehide({ persisted });
+    finish(true); await tick();
+    assert.deepEqual(reports, persisted ? ['granted'] : []);
+  }
+});
 
 test('an edit that another tab replaces is kept in the set-aside list and the tab says so', async () => {
   const b = browser(), A = b.tab('A'), B = b.tab('B');
@@ -285,4 +325,188 @@ test('a brand new browser (no archive yet) still saves normally', async () => {
   const w = A.store.save({ characters: [] }); A.runTimers();
   assert.equal((await w).ok, true);
   assert.ok(b.data.has(KEY));
+});
+
+test('a failed save offers the latest unsaved edit as a file and a retry that records the change once', async () => {
+  let full = true;
+  const b = browser({ withLocks: false, quota: () => full }), A = b.tab('A', { lang: 'en' });
+  const saved = [];
+  A.win.Transfer = { noteChange: snapshot => saved.push(plain(snapshot)) };
+  A.store.start();
+  const first = A.store.save({ characters: [{ id: 'old' }] });
+  A.store.flush();
+  assert.equal((await first).reason, 'storage');
+  assert.equal(A.status.hidden, false);
+  assert.match(A.status.innerHTML, /data-store-action="retry-save"/);
+  assert.match(A.status.innerHTML, /data-store-action="download-unsaved"/);
+  assert.doesNotMatch(A.status.innerHTML, /[А-Яа-я]/);
+  const current = { characters: [{ id: 'new', name: '<private>' }], campaigns: [] };
+  const p = A.store.save(current);
+  A.click('download-unsaved');
+  assert.doesNotMatch(A.status.innerHTML, /private/);
+  assert.deepEqual(JSON.parse(await A.blobs[0].text()), current);
+  assert.equal(b.data.size, 0);
+  assert.deepEqual(saved, []);
+  assert.equal(A.store.hasQueued(), true);
+  assert.equal((await p).reason, 'storage');
+  full = false;
+  A.click('retry-save'); A.listeners.pagehide();
+  assert.equal(A.status.hidden, true);
+  assert.equal(A.store.hasQueued(), false);
+  assert.deepEqual(JSON.parse(b.data.get(KEY)), current);
+  assert.deepEqual(saved, [current]);
+});
+
+test('a full browser keeps the previous three conflict copies and offers the new one from memory', async () => {
+  let full = false;
+  const b = browser({withLocks:false,quota: k => full && k.startsWith(OTHER)}), A = b.tab('A');
+  A.store.start();
+  for (let i = 0; i < 4; i++) {
+    full = i === 3;
+    A.store.save({characters:[{id:'mine-' + i}]});
+    A.listeners.storage({key:KEY, newValue:JSON.stringify({characters:[{id:'other-' + i}]})});
+  }
+  assert.deepEqual(b.copies().map(k => JSON.parse(b.data.get(k)).characters[0].id).sort(), ['mine-0','mine-1','mine-2']);
+  assert.match(A.status.innerHTML, /data-store-action="download-conflict"/);
+  A.click('download-conflict');
+  assert.equal(JSON.parse(await A.blobs[0].text()).characters[0].id, 'mine-3');
+  assert.equal(A.store.notice().pushed, false);
+  A.click('dismiss-notice');
+  A.click('download-conflict');
+  assert.equal(A.blobs.length, 1, 'closing the banner releases the transient edit');
+});
+
+test('a failed write is not retried by the former writer after another tab takes the lock', async () => {
+  let full = true;
+  const b = browser({quota: () => full}), A = b.tab('first'), B = b.tab('second');
+  A.store.start(); await tick(); B.store.start(); await tick(); B.runTimers(); await tick();
+  A.store.save({ characters: [{ id: 'at-risk' }] }); A.store.flush();
+  B.click('take-over'); await tick(); await tick();
+  assert.equal(A.store.isFollower(), true);
+  assert.match(A.status.innerHTML, /data-store-action="download-conflict"/);
+  full = false;
+  A.listeners.pagehide();
+  assert.equal(b.data.has(KEY), false, 'a hidden follower cannot resurrect a failed write');
+  B.store.save({ characters: [{ id: 'active' }] }); B.store.flush();
+  A.click('download-conflict');
+  assert.equal(JSON.parse(await A.blobs[0].text()).characters[0].id, 'at-risk');
+  assert.equal(JSON.parse(b.data.get(KEY)).characters[0].id, 'active');
+});
+
+test('a newer app pauses editing but the old tab can still rescue its local edit', async () => {
+  const b = browser({withLocks:false}), A = b.tab('A');
+  A.store.start();
+  const saved = A.store.save({ characters: [{ id: 'before-update' }] });
+  const newer = JSON.stringify({schemaVersion: 2, characters: []});
+  b.data.set(KEY, newer);
+  A.listeners.storage({key:KEY, newValue:newer});
+  assert.equal((await saved).reason, 'paused');
+  assert.match(A.status.innerHTML, /data-store-action="download-notice"/);
+  assert.equal(A.store.canEdit(), false);
+  A.click('download-notice');
+  assert.equal(JSON.parse(await A.blobs[0].text()).characters[0].id, 'before-update');
+  assert.equal(b.data.get(KEY), newer);
+});
+
+test('an unreadable replacement on disk cannot swallow a newer draft while a save is being retried', async () => {
+  let full = true;
+  const b = browser({withLocks:false,quota:()=>full}), A = b.tab('A');
+  A.store.start();
+  A.store.save({characters:[{id:'earlier'}]}); A.store.flush();
+  b.data.set(KEY,'{corrupt');
+  full=false;
+  const result=A.store.save({characters:[{id:'latest'}]}); A.store.flush();
+  assert.equal((await result).ok,false);
+  assert.equal(b.data.get(KEY),'{corrupt');
+  A.click('download-unsaved');
+  assert.equal(JSON.parse(await A.blobs[0].text()).characters[0].id,'latest');
+});
+
+test('backgrounding a mobile page saves the latest pending edit exactly once', async () => {
+  for (const event of ['visibilitychange','pagehide']) {
+    const b=browser(), A=b.tab('A'), changes=[];
+    A.win.Transfer={noteChange:s=>changes.push(plain(s))};
+    A.store.start();
+    const first=A.store.save({characters:[{id:'first'}]}), latest={characters:[{id:'latest'}]};
+    const second=A.store.save(latest);
+    A.win.document.visibilityState='hidden';
+    A.listeners[event]();
+    assert.deepEqual(JSON.parse(b.data.get(KEY)),latest);
+    assert.equal((await first).ok,true);
+    assert.equal((await second).ok,true);
+    A.listeners.pagehide(); A.runTimers();
+    assert.deepEqual(changes,[latest]);
+    assert.equal(A.store.notice(),null);
+  }
+});
+
+test('a delayed storage event cannot let an ordinary pending edit overwrite another tab on pagehide', async () => {
+  for (const version of [1,2]) {
+    const b=browser({withLocks:false}), A=b.tab('A');
+    const archive=name=>({schemaVersion:1,characters:[{id:'pc',name}],campaigns:[]});
+    b.data.set(KEY,JSON.stringify(archive('original'))); A.store.start();
+    const mine=archive('mine'), saved=A.store.save(mine);
+    const raw=JSON.stringify({...archive('changed in the other tab'),schemaVersion:version});
+    b.data.set(KEY,raw); // other tab's write is visible before its storage event
+    A.listeners.pagehide();
+    assert.equal((await saved).reason,version===1?'replaced':'paused');
+    assert.equal(b.data.get(KEY),raw);
+    assert.equal(A.store.canEdit(),version===1);
+    assert.deepEqual(JSON.parse(A.store.readCopy(A.store.notice().id)),mine);
+    A.listeners.storage({key:KEY,newValue:raw}); A.runTimers();
+    assert.equal(b.copies().length,1);
+    assert.equal(A.calls.apply.length,version===1?1:0);
+    assert.equal(b.data.get(KEY),raw);
+  }
+});
+
+test('an unreadable replacement and the pending draft remain separately downloadable before any retry', async () => {
+  for (const raw of ['{broken','{"unrecognized":true}']) {
+    const b=browser({withLocks:false}), A=b.tab('A',{lang:'en'});
+    A.store.start();
+    const mine={characters:[{id:'mine'}]}, pending=A.store.save(mine);
+    b.data.set(KEY,raw);
+    A.store.flush(); A.listeners.pagehide();
+    assert.equal((await pending).reason,'paused');
+    assert.equal(A.store.canEdit(),false);
+    assert.match(A.status.innerHTML,/download-issue/);
+    assert.match(A.status.innerHTML,/download-unsaved/);
+    assert.doesNotMatch(A.status.innerHTML,/retry-save|data-store-action="reset"/);
+    A.win.location.reload=()=>{A.win.reloaded=true};
+    A.win.confirm=()=>false;
+    A.click('reload');
+    assert.equal(A.win.reloaded,undefined);
+    A.click('download-issue'); A.click('download-unsaved');
+    assert.equal(await A.blobs[0].text(),raw);
+    assert.deepEqual(JSON.parse(await A.blobs[1].text()),mine);
+    assert.equal(b.data.get(KEY),raw);
+    A.win.confirm=()=>true; A.click('reload');
+    assert.equal(A.win.reloaded,true);
+  }
+});
+
+test('successive conflicts without space remain independently downloadable even after a later copy fits', async () => {
+  let full=true;
+  const b=browser({withLocks:false,quota:k=>full&&k.startsWith(OTHER)}), A=b.tab('A');
+  A.store.start();
+  for (const id of ['first','second','third']) {
+    full=id!=='third';
+    const pending=A.store.save({characters:[{id}]});
+    const raw=JSON.stringify({characters:[{id:'external-'+id}]});
+    b.data.set(KEY,raw); A.listeners.storage({key:KEY,newValue:raw});
+    assert.equal((await pending).reason,'replaced');
+  }
+  const ids=Array.from(A.status.innerHTML.matchAll(/data-store-action="download-conflict" data-store-edit="(\d+)"/g),m=>m[1]);
+  assert.equal(ids.length,2);
+  A.click('download-conflict',ids[0]); A.click('download-notice');
+  A.click('dismiss-notice',ids[0]); A.click('download-conflict',ids[0]);
+  A.click('download-conflict',ids[1]);
+  assert.deepEqual(await Promise.all(A.blobs.map(async blob=>JSON.parse(await blob.text()).characters[0].id)),['first','third','second']);
+  assert.equal(new Set(A.created).size,3);
+  A.click('dismiss-notice');
+  assert.equal(A.store.notice().id,'');
+  A.click('dismiss-notice',ids[1]);
+  assert.equal(A.status.hidden,true);
+  assert.equal(A.store.notice(),null);
+  assert.equal(b.copies().length,1);
 });

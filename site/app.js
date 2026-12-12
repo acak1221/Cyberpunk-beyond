@@ -239,7 +239,7 @@ function appShell(content){return `<div class="app-shell"><button type="button" 
 function createBtn(){return `<button class="btn primary" data-action="new"><span>＋</span> ${tr('new')}</button>`}
 function charCard(c,remove){const role=window.ROLES.find(r=>r.id===c.role);if(remove===true&&window.CharList)return window.CharList.card(c,{lang:state.lang,roleName:val(role?.name)||c.role,hpMax:hpMax(c),portrait:window.Portrait?.html(c,'char-art-photo')||'',extra:window.CharTags?.card(c,state.lang)||''});return `<article class="character-card" data-character-card="${esc(c.id)}"><div class="char-art">${window.Portrait?.html(c,'char-art-photo')||''}<div class="char-art-grid"></div><span class="char-art-glyph">${esc((c.name||'N').slice(0,1).toUpperCase())}</span><span class="char-index">NC // ${esc(c.role.toUpperCase())}</span><span class="char-dot">✳</span></div><div class="char-body"><div class="char-kicker">${esc(val(role?.name)||c.role)} <span> / ${state.lang==='ru'?'ранг':'RANK'} ${Number(c.rank)||0}</span></div><h3>${esc(c.name||tr('untitled'))}</h3><div class="char-meta"><span>HP <strong>${Number(c.hp)||0}/${hpMax(c)}</strong></span><span>HUM <strong>${Number(c.humanity)||0}</strong></span><span>BODY <strong>${Number(c.stats.BODY)||0}</strong></span>${window.CardInfo?.html(c,state.lang,hpMax(c))||''}</div><button class="btn text-button" data-action="open" data-id="${esc(c.id)}">${tr('edit')} <span>↗</span></button><button class="btn text-button duplicate-character" type="button" data-action="duplicate" data-id="${esc(c.id)}" aria-label="${esc((state.lang==='ru'?'Создать копию: ':'Duplicate: ')+(c.name||tr('untitled')))}">${state.lang==='ru'?'Создать копию':'Duplicate'} <span>＋</span></button>${remove===true?`<button class="btn text-button delete-character-card" type="button" data-action="delete-card" data-id="${esc(c.id)}" aria-label="${esc((state.lang==='ru'?'Удалить: ':'Delete: ')+(c.name||tr('untitled')))}">${state.lang==='ru'?'Удалить':'Delete'} <span>✕</span></button>`:''}${remove===true?window.CharTags?.card(c,state.lang)||'':''}</div></article>`}
 function empty(){return `<div class="empty"><div class="empty-icon">✳</div><h3>${tr('empty')}</h3><p>${tr('emptyDesc')}</p>${createBtn()}</div>`}
-function homeContext(){const ru=state.lang==='ru';return {state,lang:state.lang,role:window.RoleMode?.get?.()||null,roomPill:window.Room?.pill?.()||'',quick:quickCards(),strip:window.Transfer?.strip?.(state.lang,storageAtRisk()?storageHint():'')??backupStrip(),entry:window.Onboarding?.entry(state)||'',guide:window.GettingStarted?.render(state.lang)||'',tour:window.Onboarding?.tour?.(state)||'',source:`<div class="source-strip"><div class="source-symbol">✳</div><div><strong>${tr('source')}</strong><p>${tr('sourceDesc')}</p></div></div>`,roleName:c=>val(window.ROLES.find(r=>r.id===c.role)?.name)||c.role,viewLabel:v=>tr(v)}}
+function homeContext(){const ru=state.lang==='ru';return {state,lang:state.lang,role:window.RoleMode?.get?.()||null,roomPill:window.Room?.pill?.()||'',quick:quickCards(),drafts:window.WizardAutosave?.offerHTML?.(editScope()||'unbound',state.lang)||'',strip:window.Transfer?.strip?.(state.lang,storageAtRisk()?storageHint():'')??backupStrip(),entry:window.Onboarding?.entry(state)||'',guide:window.GettingStarted?.render(state.lang)||'',tour:window.Onboarding?.tour?.(state)||'',source:`<div class="source-strip"><div class="source-symbol">✳</div><div><strong>${tr('source')}</strong><p>${tr('sourceDesc')}</p></div></div>`,roleName:c=>val(window.ROLES.find(r=>r.id===c.role)?.name)||c.role,viewLabel:v=>tr(v)}}
 function overview(){const home=window.Home?.render?.(homeContext());return home||overviewClassic()}
 function overviewClassic(){return `${window.RoleMode?.chooser?.(state.lang)||''}<div class="eyebrow"><span class="red-dot"></span> ${tr('subtitle')} <span> // 001</span></div><section class="hero ${state.characters.length?'has-chars':''}"><div class="hero-copy"><div class="hero-label"><span>✳</span> ${tr('tag')}</div><h1>${tr('hero').replace('\n','<br>')}</h1><p>${tr('intro')}</p><div class="hero-actions">${createBtn()}<button class="btn ghost" data-action="navigate" data-view="rules">${tr('openRules')} <span>↗</span></button></div></div><div class="hero-art" aria-hidden="true"><div class="hero-orbit orbit-one"></div><div class="hero-orbit orbit-two"></div><div class="hero-sun"></div><div class="hero-cross">✳</div><div class="hero-coordinate">N 35° 41' 23"<br>W 120° 45' 10"</div><div class="hero-big">NC<span>///</span></div><div class="hero-side">NIGHT CITY &nbsp; • &nbsp; EST. 1994 &nbsp; • &nbsp; 2045</div></div><div class="hero-bottom"><span>WELCOME TO THE TIME OF THE RED</span><span>01 / 04</span></div></section>${window.Onboarding?.intro(state)||''}<div class="section-head"><div><div class="overline">01 / PERSONNEL</div><h2>${tr('library')}</h2><p>${tr('libraryIntro')}</p></div><button class="btn subtle" data-action="navigate" data-view="characters">${tr('characters')} <span>↗</span></button></div><div class="character-grid">${state.characters.length?state.characters.slice(0,3).map(charCard).join(''):empty()}</div><div class="section-head"><div><div class="overline">02 / DATABASE</div><h2>${tr('quick')}</h2></div></div><div class="quick-grid">${quickCards()}</div>${window.Transfer?.strip?.(state.lang,storageAtRisk()?storageHint():'')??backupStrip()}${window.Onboarding?.entry(state)||''}${window.GettingStarted?.render(state.lang)||''}<div class="source-strip"><div class="source-symbol">✳</div><div><strong>${tr('source')}</strong><p>${tr('sourceDesc')}</p></div></div>`}
 /* What a check button really adds: the STAT (after armor; EMP from Humanity), the Skill, the wound penalty, and the modifier and LUCK set for the next roll. */
@@ -282,16 +282,18 @@ function notifyAction(message,label,action,ms=10000){notify.action=null;notify(m
 function sectionName(key){const names=tr('heldKeys');return typeof key!=='string'?'—':names&&typeof names==='object'&&Object.hasOwn(names,key)?names[key]:key}
 // Deleted characters, unreadable records set aside at load and the copies kept in this browser, all on the Characters page.
 function setAsideSection(){
- const bin=state.bin||[],held=state.quarantine||[],copies=syncAdapter?.copies?.()||[],kept=copies.filter(c=>c.kind==='recovery'),before=copies.filter(c=>c.kind==='before-restore');
+ const bin=state.bin||[],held=state.quarantine||[],copies=syncAdapter?.copies?.()||[],kept=copies.filter(c=>c.kind==='recovery'),before=copies.filter(c=>c.kind==='before-restore'),other=copies.filter(c=>c.kind==='other-tab');
  if(!bin.length&&!held.length&&!copies.length)return '';
  const ru=state.lang==='ru',locale=ru?'ru-RU':'en-GB',day=at=>Number.isFinite(at)?new Date(at).toLocaleDateString(locale):'—',stamp=at=>Number.isFinite(at)?new Date(at).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'}):'—',size=n=>Math.max(1,Math.round(n/1024))+(ru?' КБ':' KB'),name=v=>typeof v==='string'&&v.trim()?v.trim():tr('saUnnamed'),role=id=>{const r=window.ROLES.find(x=>x.id===id);return r?val(r.name):''};
  const button=(action,id,label,kind='ghost')=>`<button type="button" class="btn small ${kind}" data-set-aside="${action}" data-id="${esc(id)}">${esc(label)}</button>`,row=(title,meta,actions)=>`<li class="set-aside-row"><div><b>${esc(title)}</b><small>${esc(meta)}</small></div><div class="set-aside-actions">${actions}</div></li>`,group=(title,help,rows,extra='')=>`<div class="set-aside-group"><h3>${esc(title)}</h3><p class="muted">${esc(help)}</p><ul class="set-aside-list">${rows}</ul>${extra}</div>`;
  const heldName=q=>q.kind==='character'?fill(tr('heldCharacter'),name(q.name)):q.kind==='campaign'?fill(tr('heldCampaign'),name(q.name)):fill(tr('heldSection'),sectionName(q.key));
+ const recoveryRows=list=>list.map(c=>row(c.at?fill(tr('copyFrom'),stamp(c.at)):tr('copyOld'),size(c.size),button('copy-recover',c.id,tr('copyRecover'),'primary')+button('copy-download',c.id,'↓ '+tr('saDownload'))+button('copy-drop',c.id,tr('saRemove')))).join('');
  return `<section class="card set-aside" id="set-aside"><div class="card-heading"><span>${esc(tr('setAsideTitle'))}</span><span>RECOVERY</span></div>`
   +(bin.length?group(tr('binTitle'),tr('binHelp'),bin.map(e=>row(e.kind==='campaign'?name(e.campaign.name):name(e.character.name),[e.kind==='campaign'?tr('binCampaignKind'):role(e.character.role),fill(tr(e.replaced?'binReplacedOn':'binDeletedOn'),day(e.at)),fill(tr('binDaysLeft'),Math.max(1,Math.ceil((e.at+BIN_DAYS*864e5-Date.now())/864e5)))].filter(Boolean).join(' · '),button('bin-restore',e.id,tr('binRestore'),'primary')+button('bin-purge',e.id,tr('binPurge')))).join('')):'')
   +(held.length?group(tr('heldTitle'),tr('heldHelp'),held.map(q=>row(heldName(q),fill(tr('heldOn'),day(q.at)),button('held-drop',q.id,tr('saRemove')))).join(''),`<div class="set-aside-tools"><button type="button" class="btn small ghost" data-set-aside="held-download">↓ ${esc(tr('heldDownload'))}</button></div>`):'')
   +(before.length?group(tr('beforeTitle'),tr('beforeHelp'),before.map(c=>row(fill(tr('beforeFrom'),stamp(c.at)),size(c.size),button('copy-revert',c.id,tr('beforeRevert'),'primary')+button('copy-download',c.id,'↓ '+tr('saDownload'))+button('copy-drop',c.id,tr('saRemove')))).join('')):'')
-  +(kept.length?group(tr('copiesTitle'),tr('copiesHelp'),kept.map(c=>row(c.at?fill(tr('copyFrom'),stamp(c.at)):tr('copyOld'),size(c.size),button('copy-recover',c.id,tr('copyRecover'),'primary')+button('copy-download',c.id,'↓ '+tr('saDownload'))+button('copy-drop',c.id,tr('saRemove')))).join('')):'')
+  +(other.length?group(ru?'Правки из других вкладок':'Edits from other tabs',ru?'Эти правки не успели сохраниться до смены вкладки. Скачайте копию или добавьте из неё персонажей и кампании.':'These edits were still pending when another tab took over. Download a copy or add its characters and campaigns.',recoveryRows(other)):'')
+  +(kept.length?group(tr('copiesTitle'),tr('copiesHelp'),recoveryRows(kept)):'')
   +'</section>';
 }
 // Adds the readable characters and campaigns of a backup, an archive or a set-aside copy next to the current data, with new ids.
@@ -330,31 +332,67 @@ function deleteCharacter(c,scope,epoch){const entry=moveToBin(c);state.active=nu
 // written. With no room next to the snapshot just kept, that snapshot (never an earlier one) is given up, and only if the replacement
 // then fits and the user agrees to lose undo; otherwise, or if the write still fails, the data goes back to what is stored.
 function commitReplace(kept,before){
- save();const first=syncAdapter.flush?.();
+ const restorePrevious=()=>{
+  const prev=JSON.parse(before);
+  try{applySyncedSnapshot(prev)}catch{persistedSnapshot=withoutSetAside(prev);state={...state,...snapshotState(prev,state.lang)};render()}
+ };
+ const write=()=>{
+  // A refused save queues nothing. Its empty flush would otherwise look like a successful write.
+  if(!syncAdapter.canEdit())return {ok:false,reason:'paused'};
+  save();return syncAdapter.flush?.();
+ };
+ // A different archive may have landed while the confirmation was open. The store has already applied it or
+ // protected it for download. Writing "before" now would replace that tab's changes with our stale snapshot.
+ const interrupted=result=>{
+  if(result?.reason==='unavailable'){
+   // This was an import, not an edit to retry on pagehide. The original is still on disk.
+   syncAdapter.forget?.();restorePrevious();notify(tr('storageError'));return true;
+  }
+  if(!['replaced','paused','erased','follower'].includes(result?.reason))return false;
+  if(kept&&result.reason==='erased')syncAdapter.removeCopy?.(kept);
+  staleAction();return true;
+ };
+ const first=write();
  if(!first||first.ok){if(kept)syncAdapter.dropOlderBeforeRestore?.(kept);return 'ok'}
+ if(interrupted(first))return 'reverted';
  // Drop the write that did not fit, so that nothing retries it while the question below is open or after the data is put back.
  syncAdapter.forget?.();
  if(kept){
   syncAdapter.removeCopy?.(kept);
-  if(syncAdapter.hasRoom?.(JSON.stringify(snapshotAppState()).length-before.length)!==false&&confirm(tr('restoreNoRoomBoth'))){save();if(syncAdapter.flush?.()?.ok!==false)return 'noUndo';syncAdapter.forget?.()}
+  const candidate=state;
+  const retryWithoutUndo=syncAdapter.hasRoom?.(JSON.stringify(snapshotAppState()).length-before.length)!==false&&confirm(tr('restoreNoRoomBoth'));
+  if(state!==candidate||!syncAdapter.canEdit()){staleAction();return 'reverted'}
+  if(retryWithoutUndo){
+   const retry=write();
+   if(retry?.ok!==false)return 'noUndo';
+   if(interrupted(retry))return 'reverted';
+   syncAdapter.forget?.();
+  }
  }
- const prev=JSON.parse(before);try{applySyncedSnapshot(prev)}catch{persistedSnapshot=withoutSetAside(prev);state={...state,...snapshotState(prev,state.lang)};render()}
- save();if(syncAdapter.flush?.()?.ok===false)syncAdapter.forget?.();notify(tr('restoreNoRoom'));return 'reverted';
+ restorePrevious();
+ const rollback=write();
+ if(interrupted(rollback))return 'reverted';
+ if(rollback?.ok===false)syncAdapter.forget?.();
+ notify(tr('restoreNoRoom'));return 'reverted';
 }
 // Replaces all data with a kept copy (undo of a full restore); the data being replaced becomes the new snapshot, so this can be undone too.
 function replaceWithCopy(id,question){
- const scope=editScope(),epoch=appScopeEpoch,raw=syncAdapter?.readCopy?.(id);
+ const scope=editScope(),epoch=appScopeEpoch,original=state,raw=syncAdapter?.readCopy?.(id);
  if(raw==null){notify(tr('copyMissing'));render();return}
  let read=null;try{read=salvageArchive(JSON.parse(raw))}catch{}
  if(!read||read.newer){notify(tr(read?.newer?'newerFile':'copyNothing'));return}
  if(syncAdapter.hasQueued()){notify(tr('waitSave'));return}
- const before=JSON.stringify(snapshotAppState()),fresh=()=>appScopeEpoch===epoch&&sameEditScope(scope)&&JSON.stringify(snapshotAppState())===before;
+ const current=()=>appScopeEpoch===epoch&&sameEditScope(scope)&&state===original&&syncAdapter.canEdit();
+ if(!current()){staleAction();return}
+ const before=JSON.stringify(snapshotAppState()),fresh=()=>current()&&JSON.stringify(snapshotAppState())===before;
  if(question&&!confirm(question))return;
  if(!fresh()){staleAction();return}
  const kept=syncAdapter.keepBeforeRestore?.(before);
  if(kept===false&&!confirm(tr('restoreNoSnapshot')))return;
  if(!fresh()){staleAction();return}
- applySyncedSnapshot(read.snapshot);if(commitReplace(kept,before)!=='reverted')notify(tr('reverted'));
+ applySyncedSnapshot(read.snapshot);
+ if(commitReplace(kept,before)==='reverted')return false;
+ notify(tr('reverted'));return true;
 }
 function handleSetAside(b){
  const a=b.dataset.setAside,id=b.dataset.id||'',scope=editScope(),epoch=appScopeEpoch,fresh=()=>appScopeEpoch===epoch&&sameEditScope(scope);
@@ -683,23 +721,42 @@ let viewShown='',viewChange=null,lastPress=null,viewSwitching=false;
 function staleView(){return viewSwitching}
 const renderViewChange=render;render=function(){const key=state.view+'|'+(state.view==='sheet'?state.active:''),was=viewSwitching;viewSwitching=!renderHeld&&!!viewShown&&key!==viewShown;try{renderViewChange.apply(this,arguments)}finally{viewSwitching=was}if(!renderQueued&&key!==viewShown){viewShown=key;viewChange={at:Date.now(),after:lastPress}}};
 window.addEventListener?.('click',e=>{if(!(e.detail>0))return;const now=Date.now(),last=lastPress;if(last&&viewChange?.after===last&&now-viewChange.at<400&&now-last.at<600&&Math.abs(e.clientX-last.x)<24&&Math.abs(e.clientY-last.y)<24&&e.target?.closest?.('#app')){e.preventDefault();e.stopImmediatePropagation();return}lastPress={x:e.clientX,y:e.clientY,at:now}},true);
-if(typeof window.addEventListener==='function')window.addEventListener('popstate',()=>{if(!applyRoute())return;routeApplying=true;try{render()}finally{routeApplying=false}window.scrollTo?.(0,0)});
+// The location can already point to the next view when a storage promise resolves before popstate.
+// A background refresh must not push the old URL back onto the history stack.
+function renderWithoutNavigation(){const previous=routeApplying;routeApplying=true;try{render()}finally{routeApplying=previous}}
+if(typeof window.addEventListener==='function')window.addEventListener('popstate',()=>{if(!applyRoute())return;renderWithoutNavigation();window.scrollTo?.(0,0)});
 applyRoute();
 markSheets(); // The loaded sheets are the starting point for edit times; loading never writes.
 // A small bridge so self-contained modules can read state, save and roll through the app's own rules. It is defined before the
 // first render, so the portrait and the contacts and goals blocks of a sheet opened by its link already use the chosen language.
 // Whole-archive import for "Перенос и копии" (site/transfer.js). Both ways write at once, keep a snapshot for undo and put the data back when the browser has no room.
 function archiveHelpers(){return {shape:c=>({...newCharacter(),...c,stats:{...newCharacter().stats,...c.stats},skills:{...newCharacter().skills,...c.skills}}),uid:sheetUid,editTime,blank:(key,v)=>blankSection(key,v,undefined),campaignOk:importableCampaign}}
-function archiveReady(data){const read=readBackup(data);if(read?.newer)return {ok:false,reason:'newer'};if(!read)return {ok:false,reason:'invalid'};if(!syncAdapter?.canEdit?.())return {ok:false,reason:'paused'};syncAdapter.hasQueued();return {ok:true,read,before:JSON.stringify(snapshotAppState())}}
-function archiveKeep(before){const kept=syncAdapter.keepBeforeRestore?.(before);return kept===false&&!confirm(tr('restoreNoSnapshot'))?null:{kept}}
-function archiveReplace(data,sig){const r=archiveReady(data);if(!r.ok)return r;const x=r.read.snapshot;if(sig!==undefined&&window.Transfer.plan(JSON.parse(r.before),x,archiveHelpers()).sig!==sig)return {ok:false,reason:'stale'};if(!x.characters.length&&!x.campaigns.length)return {ok:false,reason:'empty'};const k=archiveKeep(r.before);if(!k)return {ok:false,reason:'cancelled'};try{applySyncedSnapshot(x)}catch{if(k.kept)syncAdapter.removeCopy?.(k.kept);return {ok:false,reason:'invalid'}}const done=commitReplace(k.kept,r.before);return done==='reverted'?{ok:false,reason:'storage'}:{ok:true,undo:k.kept&&done==='ok'?k.kept:null}}
+function archiveReady(data){
+ const read=readBackup(data);if(read?.newer)return {ok:false,reason:'newer'};if(!read)return {ok:false,reason:'invalid'};
+ if(!syncAdapter?.canEdit?.())return {ok:false,reason:'paused'};
+ // hasQueued flushes the latest local edit. That can apply a different archive or revoke editing access.
+ const initial=state,queued=syncAdapter.hasQueued();
+ if(!syncAdapter.canEdit())return {ok:false,reason:'paused'};
+ if(state!==initial)return {ok:false,reason:'stale'};
+ if(queued)return {ok:false,reason:'storage'};
+ return {ok:true,read,before:JSON.stringify(snapshotAppState())};
+}
+function archiveKeep(before){
+ const original=state,epoch=appScopeEpoch,kept=syncAdapter.keepBeforeRestore?.(before);
+ if(kept===false){
+  if(!confirm(tr('restoreNoSnapshot')))return {ok:false,reason:'cancelled'};
+  if(appScopeEpoch!==epoch||state!==original||!syncAdapter.canEdit()||JSON.stringify(snapshotAppState())!==before)return {ok:false,reason:'stale'};
+ }
+ return {ok:true,kept};
+}
+function archiveReplace(data,sig){const r=archiveReady(data);if(!r.ok)return r;const x=r.read.snapshot;if(sig!==undefined&&window.Transfer.plan(JSON.parse(r.before),x,archiveHelpers()).sig!==sig)return {ok:false,reason:'stale'};if(!x.characters.length&&!x.campaigns.length)return {ok:false,reason:'empty'};const k=archiveKeep(r.before);if(!k.ok)return k;try{applySyncedSnapshot(x)}catch{if(k.kept)syncAdapter.removeCopy?.(k.kept);return {ok:false,reason:'invalid'}}const done=commitReplace(k.kept,r.before);return done==='reverted'?{ok:false,reason:'storage'}:{ok:true,undo:k.kept&&done==='ok'?k.kept:null}}
 // Adds what is new, updates sheets the archive holds a later version of (same uid; they keep their id and campaign places) and fills sections that are empty here.
 function archiveMerge(data,sig){
  const r=archiveReady(data);if(!r.ok)return r;
  const x=r.read.snapshot,plan=window.Transfer.plan(JSON.parse(r.before),x,archiveHelpers());
  if(sig!==undefined&&plan.sig!==sig)return {ok:false,reason:'stale'};
  if(!plan.changes)return {ok:false,reason:'empty'};
- const k=archiveKeep(r.before);if(!k)return {ok:false,reason:'cancelled'};
+ const k=archiveKeep(r.before);if(!k.ok)return k;
  try{
   const ids=new Map(),fresh=[],touched=[],shape=(c,id)=>({...newCharacter(),...c,id,stats:{...newCharacter().stats,...c.stats},skills:{...newCharacter().skills,...c.skills}});
   for(const p of plan.characters){
@@ -720,7 +777,7 @@ function archiveMerge(data,sig){
  const done=commitReplace(k.kept,r.before);if(done==='reverted')return {ok:false,reason:'storage'};
  render();return {ok:true,undo:k.kept&&done==='ok'?k.kept:null};
 }
-const ARCHIVE_API={read:d=>readBackup(d),snapshot:()=>snapshotAppState(),helpers:archiveHelpers,merge:archiveMerge,replace:archiveReplace,undo:id=>{const was=JSON.stringify(snapshotAppState());replaceWithCopy(id,'');return JSON.stringify(snapshotAppState())!==was},canEdit:()=>!!syncAdapter?.canEdit?.(),lastBackup:()=>syncAdapter?.lastBackup?.()||null,atRisk:()=>storageAtRisk()};
+const ARCHIVE_API={read:d=>readBackup(d),snapshot:()=>snapshotAppState(),helpers:archiveHelpers,merge:archiveMerge,replace:archiveReplace,undo:id=>replaceWithCopy(id,'')===true,canEdit:()=>!!syncAdapter?.canEdit?.(),lastBackup:()=>syncAdapter?.lastBackup?.()||null,atRisk:()=>storageAtRisk()};
 window.App={archive:ARCHIVE_API,getState:()=>state,active:()=>active()||null,save:()=>save(),render:()=>render(),notify:m=>notify(m),
  notifyAction:(message,label,action,ms)=>notifyAction(message,label,action,ms),editScope:()=>editScope(),lang:()=>state.lang,applyHp:(value,reason,c)=>applyHp(value,reason,c),canEdit:c=>{try{return !staleView()&&currentCharacter(c,editScope(),true)}catch{return false}},skillInfo:name=>{const s=SKILLS.find(x=>x[0]===name),c=active();return s?{name:s[0],ru:s[1],stat:s[2],mult:s[3],required:!!s[4],total:c?skillTotal(c,s):''}:null},checkBonus:(c,stat,level,kind,skill)=>checkBonus(c,stat,level,kind,skill),checkBase:(c,stat,level,kind,skill)=>checkBase(c,stat,level,kind,skill),initiativeBonus:c=>initiativeBonus(c),rollMods:(c,kind,skill,stat)=>({wound:woundPenalty(c),effect:effectModifier(c,kind,skill,stat)}),rollNamed:(c,kind,skill,stat)=>namedParts(c,kind,skill,stat),
  importCharacter:(obj,options)=>importSheet(obj,options),findImport:(obj,options)=>importMatch(obj,options),
@@ -730,7 +787,13 @@ window.App={archive:ARCHIVE_API,getState:()=>state,active:()=>active()||null,sav
 // injury blocks need. A later change of scope (Start fresh after unreadable data) redraws the whole view. The first view is
 // drawn even when the store failed to load or to start: the app stays readable, and without a store save() reports an error.
 let booted=false;try{
-syncAdapter=window.LocalStore.create({app:document.querySelector('#app'),status:document.querySelector('#store-status'),language:()=>state.lang,read:snapshotAppState,apply:applySyncedSnapshot,validate:validateSnapshot,initialIssue:legacyIssue,isNewer:x=>Number.isSafeInteger(x?.schemaVersion)&&x.schemaVersion>SCHEMA_VERSION,onPersistence:()=>{if(state.view==='overview')render()},onScopeChange:scope=>{appScopeEpoch++;window.RoleTools?.setScope?.(scope);window.Campaigns?.setScope?.(scope);window.SkillFilter?.reset(state.view==='sheet'?document.querySelector('.skills-list')?.closest('.card'):null,state.view==='sheet'?active():null,state.lang,scope,appScopeEpoch);window.InventoryFilter?.reset(state.view==='sheet'?document.querySelector('#sheet-items'):null,state.view==='sheet'?active():null,state.lang,scope,appScopeEpoch);window.NetTools?.setScope(scope);window.MedicalTools?.setScope(scope);window.RepairTools?.setScope(scope);window.ReloadTools?.setScope(scope);window.Lifepath?.setScope(scope);if(booted)render();},onFailure:()=>notify(tr('storageError')+(state.bin.length||state.quarantine.length||syncAdapter?.copies?.().length?' '+tr('storageFreeHint'):''))});
+syncAdapter=window.LocalStore.create({app:document.querySelector('#app'),status:document.querySelector('#store-status'),language:()=>state.lang,read:snapshotAppState,apply:applySyncedSnapshot,validate:validateSnapshot,initialIssue:legacyIssue,isNewer:x=>Number.isSafeInteger(x?.schemaVersion)&&x.schemaVersion>SCHEMA_VERSION,onPersistence:()=>{if(state.view==='overview')renderWithoutNavigation()},onScopeChange:scope=>{appScopeEpoch++;window.RoleTools?.setScope?.(scope);window.Campaigns?.setScope?.(scope);window.SkillFilter?.reset(state.view==='sheet'?document.querySelector('.skills-list')?.closest('.card'):null,state.view==='sheet'?active():null,state.lang,scope,appScopeEpoch);window.InventoryFilter?.reset(state.view==='sheet'?document.querySelector('#sheet-items'):null,state.view==='sheet'?active():null,state.lang,scope,appScopeEpoch);window.NetTools?.setScope(scope);window.MedicalTools?.setScope(scope);window.RepairTools?.setScope(scope);window.ReloadTools?.setScope(scope);window.Lifepath?.setScope(scope);if(booted)renderWithoutNavigation();},onFailure:()=>notify(tr('storageError')+(state.bin.length||state.quarantine.length||syncAdapter?.copies?.().length?' '+tr('storageFreeHint'):''))});
 syncAdapter.start()}catch(error){globalThis.console?.error?.(error)}finally{booted=true}
+// A cached script can run before the main stylesheet is ready. Keep a visible, non-interactive
+// loading screen outside the first render until the stylesheet guard in the built page is lifted.
+if(document.documentElement?.classList?.contains?.('nc-css')){
+ const skeleton=document.querySelector('#app > .nc-skel');
+ if(skeleton)document.body.appendChild(skeleton);
+}
 render();
 window.Room?.attach?.({getState:()=>state,notify,rerender:()=>render()});

@@ -3,8 +3,8 @@ const source=n=>fs.readFileSync(__dirname+'/../site/'+n,'utf8'),plain=x=>JSON.pa
 const character=(id,extra={})=>({id,name:id,role:'solo',rank:4,stats:{INT:6,REF:6,DEX:6,TECH:6,COOL:6,WILL:6,LUCK:6,MOVE:6,BODY:8,EMP:6},skills:{Handgun:2},hp:45,humanity:60,head:0,bodyArmor:0,...extra});
 const broken=(id,extra={})=>character(id,{skills:{Evasion:11},...extra});
 const pc=(id,characterId,initiative)=>({id,kind:'pc',characterId,initiative,order:0});
-// Loads app.js with the given saved archive and a LocalStore stub that keeps set-aside copies in a Map.
-function harness(archive,{copies={},answer=true,lang='en'}={}){
+// Most tests use an adapter stub. Transfer races use the actual LocalStore and Transfer with a shared in-memory disk.
+function harness(archive,{copies={},answer=true,lang='en',realStore=false}={}){
  const raw=archive===null||typeof archive==='string'?archive:JSON.stringify(archive);
  const events={},saved=[],notices=[],confirms=[],downloads=[],el=()=>({innerHTML:'',setAttribute(){},addEventListener(t,fn){events[t]=fn}}),nodes={'#app':el(),'#sync-root':el(),'#sync-adapter-status':el(),'#app-notice':{set textContent(v){notices.push(v)},classList:{add(){},remove(){}}}};
  let opts,uid=0,reply=answer;const store=new Map(Object.entries(copies)),kept=[];
@@ -13,6 +13,19 @@ function harness(archive,{copies={},answer=true,lang='en'}={}){
  const w={ROLES:[{id:'solo',name:{en:'Solo',ru:'Соло'},description:{en:'',ru:''}}],CombatTools:{handle:()=>false},Book:{handle:()=>false},Campaigns:{handle:()=>false,render:()=>''},NetTools:{setScope(){},validArchitectures:Array.isArray},RoleTools:{render:()=>'',handle:()=>({handled:false}),refresh(){}},LocalStore:{create(o){opts=o;return adapter}},confirm:ask,scrollTo(){}};
  const ctx={window:w,document:{querySelector:s=>nodes[s]||null,documentElement:{},title:'',createElement:()=>({click(){},remove(){}}),body:{appendChild(){}}},Blob:class{constructor(parts){this.text=parts.join('')}},URL:{createObjectURL:b=>{downloads.push(b.text);return 'blob:x'},revokeObjectURL(){}},localStorage:{getItem:k=>k==='nightcity-red-v1'?raw:null,setItem(){}},globalThis:{crypto:{randomUUID:()=>'id-'+(++uid)}},confirm:ask,setTimeout:()=>0,clearTimeout(){},console,Math,Date,JSON,Set,Map,Number,String,Array,Object,Promise,WeakMap};
  vm.createContext(ctx);for(const f of ['character-extra.js','equipment-tools.js'])vm.runInContext(source(f),ctx);
+ if(realStore){
+  const key='nightcity-red-v1';
+  Object.assign(ctx,{TextEncoder,TextDecoder});
+  if(raw!==null)store.set(key,raw);
+  ctx.localStorage=w.localStorage={
+   get length(){return store.size},key:i=>[...store.keys()][i]??null,
+   getItem:k=>store.get(k)??null,removeItem:k=>store.delete(k),
+   setItem(k,v){store.set(k,String(v));if(k===key)saved.push(JSON.parse(v))}
+  };
+  for(const f of ['local-store.js','transfer.js'])vm.runInContext(source(f),ctx);
+  const create=w.LocalStore.create;
+  w.LocalStore.create=o=>{opts=o;return Object.assign(adapter,create(o))};
+ }
  vm.runInContext(source('app.js')+`\nrender=()=>{};state.lang=${JSON.stringify(lang)};window.qa={state:()=>state,snapshot:snapshotAppState,validate:validateSnapshot,salvage:salvageArchive,restoreFromBin,setAside:handleSetAside,charactersPage:()=>characters(),backupStrip:()=>backupStrip(),go:(v,id)=>{state.view=v;state.active=id}};`,ctx);
  const fileTarget=(id,data)=>{const target={id,files:[{text:async()=>typeof data==='string'?data:JSON.stringify(data)}],value:'x',isConnected:true,dataset:{}};nodes['#'+id]=target;w.qa.go('characters',null);return target};
  return {w,qa:w.qa,opts:()=>opts,adapter,saved,notices,confirms,store,kept,downloads,html:()=>w.qa.charactersPage(),strip:()=>w.qa.backupStrip(),answer:a=>reply=a,
@@ -20,6 +33,29 @@ function harness(archive,{copies={},answer=true,lang='en'}={}){
   change:(id,data)=>events.change({type:'change',target:fileTarget(id,data)}),
   setAside:(action,id='')=>w.qa.setAside({dataset:{setAside:action,id}})};
 }
+
+test('edits from other tabs remain downloadable and can be added alongside the current sheet',()=>{
+ const prefix='nightcity-red-v1:other-tab:',a=prefix+'123',b=prefix+'234',mine=character('mine');
+ const copies={[a]:JSON.stringify({characters:[character('lost')],campaigns:[]}),[b]:JSON.stringify({characters:[character('other')],campaigns:[]})};
+ for(const lang of ['ru','en']){
+  const h=harness({characters:[mine],campaigns:[]},{copies,lang});
+  h.adapter.copies=()=>[...h.store].map(([id,raw])=>({id,kind:'other-tab',at:Number(id.slice(prefix.length)),size:raw.length}));
+  h.qa.go('characters',null);
+  const html=h.html();
+  assert.match(html,lang==='ru'?/Правки из других вкладок/:/Edits from other tabs/);
+  for(const id of [a,b]){
+   for(const action of ['copy-recover','copy-download','copy-drop'])assert.ok(html.includes(`data-set-aside="${action}" data-id="${id}"`));
+   assert.ok(!html.includes(`data-set-aside="copy-revert" data-id="${id}"`));
+  }
+  h.setAside('copy-download',b);
+  assert.equal(h.downloads.at(-1),copies[b]);
+  h.setAside('copy-recover',a);
+  eq(h.qa.state().characters.map(c=>c.name).sort(),['lost','mine']);
+  assert.equal(h.store.size,2);
+  h.setAside('copy-drop',b);
+  assert.equal(h.store.size,1);assert.equal(h.store.get(a),copies[a]);
+ }
+});
 
 test('one unreadable character no longer hides the archive: the rest opens and the broken one is set aside verbatim',()=>{
  const bad=broken('c',{name:'Third',future:{keep:[1]}}),archive={characters:[character('a'),bad,character('b')],campaigns:[{id:'k',name:'Camp',roster:[pc('r1','a',10)]}],lang:'en',history:[{total:7}]};
@@ -250,4 +286,164 @@ test('a set-aside campaign imported back after a fix keeps its links to characte
  assert.equal(h.qa.state().quarantine[0].kind,'campaign');h.setAside('held-download');const file=JSON.parse(h.downloads.at(-1));
  file.campaigns[0].roster[1].id='r2';await h.change('import-backup',file);
  const k=h.qa.state().campaigns[0];eq(k.roster.map(r=>r.kind==='pc'?r.characterId:r.name),['a','Goon']);assert.match(h.notices.at(-1),/Backup added/);
+});
+
+test('an interrupted full restore or undo never rolls the new archive back over the other tab',async()=>{
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[]});
+ const id='nightcity-red-v1:before-restore:123';
+ for(const action of ['restore','undo'])for(const retry of [false,true]){
+  const h=harness(archive('before'),{copies:{[id]:JSON.stringify(archive('file'))}});
+  let writes=0;
+  h.adapter.flush=()=>{
+   writes++;
+   if(retry&&writes===1)return {ok:false,reason:'storage'};
+   h.opts().apply(archive('external'));
+   return {ok:false,reason:'replaced'};
+  };
+  if(action==='restore')await h.change('restore-backup',archive('file'));
+  else h.setAside('copy-revert',id);
+  eq(h.qa.state().characters.map(c=>c.id),['external']);
+  assert.equal(writes,retry?2:1);
+  assert.equal(h.saved.length,writes);
+  assert.ok(h.saved.every(s=>s.characters[0].id==='file'),'the stale "before" version never goes to the store');
+  assert.equal(h.store.get(id),JSON.stringify(archive('file')),'the older undo copy remains available');
+  assert.match(h.notices.at(-1),/Data changed/);
+ }
+});
+
+test('a late change of writer or archive stops the retry and the rollback after a quota prompt',async()=>{
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[]});
+ for(const change of ['writer','archive'])for(const accept of [true,false]){
+  const h=harness(archive('before'));
+  h.adapter.flush=()=>({ok:false,reason:'storage'});
+  h.answer(question=>{
+   if(!/do not fit/.test(question))return true;
+   if(change==='writer')h.adapter.canEdit=()=>false;
+   else h.opts().apply(archive('external'));
+   return accept;
+  });
+  await h.change('restore-backup',archive('file'));
+  assert.equal(h.confirms.length,2);
+  assert.equal(h.saved.length,1,'the failed write is never retried over a new writer');
+  if(change==='archive')assert.equal(h.qa.state().characters[0].id,'external');
+  assert.match(h.notices.at(-1),/Data changed/);
+ }
+});
+
+test('transfer rechecks the archive after flushing a pending edit before merge and replace',async()=>{
+ const key='nightcity-red-v1',old=key+':before-restore:123';
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[],lang:'en'});
+ for(const action of ['merge','replace'])for(const version of [1,2]){
+  const h=harness(archive('before'),{realStore:true,copies:{[old]:JSON.stringify(archive('older'))}});
+  const api=h.w.App.archive,file=archive('incoming');
+  h.qa.state().characters[0].name='local edit';
+  const pending=h.w.App.save();
+  const preview=h.w.Transfer.plan(api.snapshot(),file,api.helpers());
+  const external=JSON.stringify({...archive('external'),schemaVersion:version});
+  h.store.set(key,external); // another tab has written before the storage event is delivered
+  const result=api[action](file,preview.sig);
+  assert.equal(result.ok,false);
+  assert.equal(result.reason,version===1?'stale':'paused');
+  assert.equal((await pending).reason,version===1?'replaced':'paused');
+  assert.equal(api.canEdit(),version===1);
+  assert.equal(h.qa.state().characters[0].id,version===1?'external':'before');
+  assert.equal(JSON.parse(h.adapter.readCopy(h.adapter.notice().id)).characters[0].name,'local edit');
+  h.adapter.flush();
+  assert.equal(h.store.get(key),external);
+  assert.equal(h.store.get(old),JSON.stringify(archive('older')));
+  assert.equal(h.saved.length,0);
+ }
+});
+
+test('an external edit is never mistaken for a successful undo of a transfer',async()=>{
+ const key='nightcity-red-v1',id=key+':before-restore:123';
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[],lang:'en'});
+ for(const pending of [true,false]){
+  const h=harness(archive('before'),{realStore:true,copies:{[id]:JSON.stringify(archive('undo'))}});
+  const task=pending?h.w.App.save():null;
+  h.store.set(key,JSON.stringify(archive('external')));
+  assert.equal(h.w.App.archive.undo(id),false);
+  if(task)assert.equal((await task).reason,'replaced');
+  assert.equal(h.qa.state().characters[0].id,'external');
+  assert.equal(h.store.get(key),JSON.stringify(archive('external')));
+  assert.equal(h.store.get(id),JSON.stringify(archive('undo')));
+ }
+ const h=harness(archive('before'),{realStore:true,copies:{[id]:JSON.stringify(archive('undo'))}});
+ assert.equal(h.w.App.archive.undo(id),true);
+ assert.equal(h.qa.state().characters[0].id,'undo');
+});
+
+test('transfer cancels if another editor changes the archive during the no-backup prompt',()=>{
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[],lang:'en'});
+ for(const action of ['replace','merge'])for(const change of ['state','edit','permission']){
+  const h=harness(archive('before'),{realStore:true});
+  h.adapter.keepBeforeRestore=()=>false;
+  h.answer(()=>{
+   if(change==='permission')h.adapter.canEdit=()=>false;
+   else if(change==='edit')h.qa.state().characters[0].name='new edit';
+   else h.opts().apply(archive('external'));
+   return true;
+  });
+  const result=h.w.App.archive[action](archive('incoming'));
+  assert.equal(h.confirms.length,1);
+  assert.equal(result.ok,false);
+  assert.equal(result.reason,'stale');
+  assert.equal(h.qa.state().characters.length,1);
+  assert.equal(h.qa.state().characters[0].name,change==='edit'?'new edit':change==='state'?'external':'before');
+  assert.equal(h.saved.length,0);
+ }
+});
+
+test('a healthy pending edit becomes the undo point, a failed pending edit blocks transfer',async()=>{
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[],lang:'en'});
+ for(const full of [false,true]){
+  const h=harness(archive('before'),{realStore:true});
+  if(full)h.w.localStorage.setItem=()=>{throw Error('full')};
+  h.qa.state().characters[0].name='latest';
+  const pending=h.w.App.save();
+  const result=h.w.App.archive.replace(archive('file'));
+  assert.equal((await pending).ok,!full);
+  assert.equal(result.ok,!full);
+  if(full){
+   assert.equal(result.reason,'storage');
+   assert.equal(h.qa.state().characters[0].name,'latest');
+   assert.equal(h.adapter.hasQueued(),true);
+   assert.equal(h.adapter.copies().length,0);
+  }else{
+   assert.equal(h.qa.state().characters[0].id,'file');
+   assert.equal(JSON.parse(h.adapter.readCopy(result.undo)).characters[0].name,'latest');
+  }
+ }
+});
+
+test('a rejected restore or undo cannot be retried silently after browser storage becomes accessible',async()=>{
+ const key='nightcity-red-v1',old=key+':before-restore:123';
+ const archive=id=>({schemaVersion:1,characters:[character(id)],campaigns:[],lang:'en'});
+ for(const action of ['replace','undo','file']){
+  const h=harness(archive('before'),{realStore:true,copies:{[old]:JSON.stringify(archive('older'))}});
+  const storage=h.w.localStorage,read=storage.getItem;
+  storage.getItem=k=>{if(k===key)throw Error('temporarily blocked');return read(k)};
+  if(action==='file')await h.change('restore-backup',archive('incoming'));
+  else if(action==='undo')assert.equal(h.w.App.archive.undo(old),false);
+  else assert.equal(h.w.App.archive.replace(archive('incoming')).ok,false);
+  assert.equal(h.qa.state().characters[0].id,'before');
+  storage.getItem=read;
+  h.adapter.flush();
+  assert.equal(h.saved.length,0);
+  assert.equal(h.store.get(key),JSON.stringify(archive('before')));
+  assert.equal(h.store.get(old),JSON.stringify(archive('older')));
+ }
+});
+
+test('interrupted replacements retain protected downloads and never retry as a quota failure',async()=>{
+ for(const reason of ['paused','erased','follower']){
+  const h=harness({characters:[character('before')],campaigns:[]});
+  h.adapter.flush=()=>({ok:false,reason});
+  await h.change('restore-backup',{characters:[character('file')],campaigns:[]});
+  assert.equal(h.saved.length,1);
+  assert.equal(h.confirms.length,1);
+  assert.equal(h.adapter.forgotten,undefined,'the store keeps its emergency download');
+  assert.equal(h.store.size,reason==='erased'?0:1);
+  assert.match(h.notices.at(-1),/Data changed/);
+ }
 });

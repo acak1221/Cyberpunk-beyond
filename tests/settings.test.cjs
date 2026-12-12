@@ -275,9 +275,13 @@ test('after the erase this app\'s keys are no longer written (a late flush canno
 });
 
 test('runErase freezes the store before it removes anything, then reloads',async()=>{
- const {S,window,map,calls}=load({store:{'nightcity-red-v1':'{}'}});
+ const {S,window,map,calls,fire,el}=load({store:{'nightcity-red-v1':'{}'}});
+ fire('click',el('[data-set]',{dataset:{set:'erase-open'}}));
+ const remove=window.localStorage.removeItem,states=[];
+ window.localStorage.removeItem=k=>{states.push(S.isFrozen());remove(k)};
  S._test.ui.tick=true;S._test.ui.typed='ERASE';
  assert.equal(await S._test.runErase(),true);
+ assert.deepEqual(states,[true]);
  assert.equal(S.isFrozen(),true);assert.equal(map.size,0);assert.equal(calls.replaced.length,1);
 });
 
@@ -286,4 +290,185 @@ test('the theme note exists on the page at all times, and the install row follow
  const html=S.render('ru');
  assert.match(html,/id="set-theme-note"[^>]*data-set-theme-note[^>]*hidden/);
  assert.match(code,/beforeinstallprompt/);
+});
+
+test('storage sizes keep whole trailing zeros at 100 KB and above',()=>{
+ const {S}=load();
+ assert.equal(S.formatBytes(100*1024,'ru'),'100 КБ');
+ assert.equal(S.formatBytes(120*1024*1024,'en'),'120 MB');
+ assert.equal(S.formatBytes(1000*1024,'en'),'1000 KB');
+});
+
+test('the breakdown counts only app keys, explains local copies and never prints archive content',async()=>{
+ const h=load({store:{'nightcity-red-v1':'PRIVATE SHEET','nightcity-red-v1:recovery:1':'x',
+  'nightcity-red-v1:other-tab:2':'y','nightcity-red-v1:before-restore:3':'z',
+  'nc-role':'gm','nightcity-red-v1:recovery':'legacy','other-site':'hidden'}});
+ const result=await h.S.storageText('en',null,h.window.localStorage);
+ const d=result.detail;
+ assert.equal(d.archive,('nightcity-red-v1'.length+'PRIVATE SHEET'.length)*2);
+ assert.equal(d.copies,4);
+ assert.equal(d.other,('nc-role'.length+2)*2);
+ assert.equal(d.archive+d.aside+d.other,h.S.appBytes(h.window.localStorage));
+ const extra={innerHTML:''};
+ h.nodes['[data-set-storage]']={classList:{toggle(){}},parentElement:{querySelector:()=>extra}};
+ await h.S._test.fillStorage('en');
+ assert.match(extra.innerHTML,/data-set="copies"/);
+ assert.match(extra.innerHTML,/Set-aside copies \(4\)/);
+ assert.doesNotMatch(extra.innerHTML,/PRIVATE SHEET|other-site|nightcity-red-v1|[А-Яа-я]/);
+ const b=h.S._test.backupLine('ru',{at:NOW,days:0,changes:7,hasData:true});
+ assert.match(b,/7/);
+});
+
+test('a blocked storage getter gives a useful warning instead of an unhandled rejection',async()=>{
+ const h=load();
+ Object.defineProperty(h.window,'localStorage',{get(){throw Error('blocked')}});
+ const result=await h.S.storageText('en',{storage:{estimate:async()=>({usage:0,quota:1e8})}});
+ assert.equal(result.level,'blocked');
+ assert.doesNotMatch(result.text,/0 B/);
+ assert.match(result.text,/cannot read/i);
+});
+
+test('Cancel and Escape really stop an erase during the delayed write, even after reopening',async()=>{
+ for(const action of ['erase-cancel','escape','navigate']){
+  let resume;
+  const h=load({store:{'nightcity-red-v1':'original'},extra:{setTimeout:(fn,ms)=>{if(ms===450)resume=fn;else fn()}}});
+  h.nodes['.set-page']={};
+  h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+  h.S._test.ui.tick=true; h.S._test.ui.typed='ERASE';
+  const p=h.S._test.runErase();assert.equal(h.S._test.ui.busy,true);
+  if(action==='escape')h.fire('keydown',{key:'Escape',preventDefault(){}});
+  else if(action==='navigate')h.fire('click',h.el('[data-action="navigate"]',{dataset:{view:'overview'}}));
+  else h.fire('click',h.el('[data-set]',{dataset:{set:action}}));
+  h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+  h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+  resume();assert.equal(await p,false,action);
+  assert.equal(h.S.isFrozen(),false);
+  assert.equal(h.map.get('nightcity-red-v1'),'original');assert.deepEqual(h.calls.deleted,[]);assert.deepEqual(h.calls.replaced,[]);
+ }
+});
+
+test('stale backup, changed ownership and changed confirmation all stop a delayed erase',async()=>{
+ for(const change of ['backup','lock','word']){
+  let resume,write=true;
+  const status={at:Date.now()-100,days:0,changes:0};
+  const h=load({store:{'nightcity-red-v1':'original'},status,extra:{setTimeout:(fn,ms)=>{if(ms===450)resume=fn;else fn()}}});
+  h.window.App.archive={canEdit:()=>write};
+  h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+  h.S._test.ui.typed='ERASE';
+  const p=h.S._test.runErase();
+  if(change==='backup')status.changes++;
+  else if(change==='lock')write=false;
+  else h.S._test.ui.typed='ERA';
+  resume();assert.equal(await p,false,change);
+  assert.equal(h.S._test.ui.busy,false);
+  assert.equal(h.S.isFrozen(),false);
+  assert.equal(h.map.get('nightcity-red-v1'),'original');assert.deepEqual(h.calls.deleted,[]);
+ }
+});
+
+test('a view-only tab cannot erase an active writer’s archive',async()=>{
+ const h=load({store:{'nightcity-red-v1':'writer'}});
+ h.window.App.archive={canEdit:()=>false};
+ assert.doesNotMatch(h.S.render('en'),/data-set="erase-open"/);
+ h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+ assert.equal(await h.S._test.runErase(),false);
+ assert.equal(h.map.get('nightcity-red-v1'),'writer');
+});
+
+test('an earlier tick cannot authorize erasing a replacement archive or an archive that cannot be read',async()=>{
+ let resume;
+ const h=load({store:{'nightcity-red-v1':'original'},extra:{setTimeout:(fn,ms)=>{if(ms===450)resume=fn;else fn()}}});
+ h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+ h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+ const p=h.S._test.runErase();
+ h.map.set('nightcity-red-v1','replacement');
+ resume();assert.equal(await p,false);
+ assert.equal(h.map.get('nightcity-red-v1'),'replacement');
+ assert.deepEqual(h.calls.deleted,[]);assert.equal(h.S.isFrozen(),false);
+ h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+ Object.defineProperty(h.window,'localStorage',{get(){throw Error('blocked')}});
+ h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+ h.window.setTimeout=f=>f();
+ assert.equal(await h.S._test.runErase(),false);assert.equal(h.S.isFrozen(),false);
+});
+
+test('the erase confirmation belongs to the archive seen at opening, even before the final click',async()=>{
+ const key='nightcity-red-v1';
+ for(const change of ['replacement','no redraw','new archive','removed','lock','blocked']){
+  let write=true;
+  const h=load({store:{'nc-role':'gm',[key+':other-tab:123']:'backup'}});
+  if(change!=='new archive')h.map.set(key,'original');
+  h.window.App.archive={canEdit:()=>write};
+  h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+  h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+  const read=h.window.localStorage.getItem;
+  if(change==='lock')write=false;
+  else if(change==='blocked')h.window.localStorage.getItem=()=>{throw Error('blocked')};
+  else if(change==='removed')h.map.delete(key);
+  else h.map.set(key,'replacement');
+  const before=[...h.map];
+  if(change!=='no redraw'){
+   assert.doesNotMatch(h.S.render('en'),/data-set="erase-go"/,change);
+   write=true;h.window.localStorage.getItem=read;
+   assert.match(h.S.render('en'),/data-set="erase-open"/,change);
+  }
+  assert.equal(await h.S._test.runErase(),false,change);
+  assert.deepEqual({...h.S._test.ui},{erase:false,tick:false,typed:'',busy:false},change);
+  assert.deepEqual([...h.map],before,change);assert.deepEqual(h.calls.deleted,[]);
+  assert.equal(h.S.isFrozen(),false);assert.deepEqual(h.calls.replaced,[]);
+ }
+});
+
+test('an unreadable archive cannot start a confirmation that could be used later',async()=>{
+ const h=load({store:{'nightcity-red-v1':'original'}}),read=h.window.localStorage.getItem;
+ h.window.localStorage.getItem=()=>{throw Error('blocked')};
+ h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+ assert.equal(h.S._test.ui.erase,false);
+ assert.match(h.S.render('en'),/cannot read local storage/);
+ h.window.localStorage.getItem=read;
+ h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+ assert.equal(await h.S._test.runErase(),false);
+ assert.equal(h.map.get('nightcity-red-v1'),'original');
+});
+
+test('a cross-tab replacement invalidates consent even if the original value is back before the next redraw',async()=>{
+ const key='nightcity-red-v1',events={};
+ const h=load({store:{[key]:'original'},extra:{addEventListener:(name,handler)=>{events[name]=handler}}});
+ h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+ h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+ events.storage({key:'nc-pref',storageArea:h.window.localStorage});
+ events.storage({key,storageArea:{}});
+ assert.equal(h.S._test.ui.erase,true);
+ events.storage({key,storageArea:h.window.localStorage,oldValue:'original',newValue:'other tab'});
+ assert.deepEqual({...h.S._test.ui},{erase:false,tick:false,typed:'',busy:false});
+ assert.equal(await h.S._test.runErase(),false);assert.equal(h.map.get(key),'original');
+});
+
+test('a refused main archive deletion preserves the copies, drafts and databases and lets the user retry',async()=>{
+ const key='nightcity-red-v1';
+ for(const mode of ['throw','ignore']){
+  const attempts=[],store={[key+':before-restore:1']:'backup','nc-role':'gm',[key]:'main'};
+  const proto={setItem(){}},set=proto.setItem;
+  const h=load({store,extra:{Storage:{prototype:proto},sessionStorage:{length:1,key:()=>'nc-draft',removeItem:k=>attempts.push(k)}}});
+  const remove=h.window.localStorage.removeItem;
+  h.window.localStorage.removeItem=k=>{
+   attempts.push(k);
+   if(k!==key)return remove(k);
+   if(mode==='throw')throw Error('denied');
+  };
+  const confirm=()=>{
+   h.fire('click',h.el('[data-set]',{dataset:{set:'erase-open'}}));
+   h.S._test.ui.tick=true;h.S._test.ui.typed='ERASE';
+   return h.S._test.runErase();
+  };
+  assert.equal(await confirm(),false,mode);
+  assert.deepEqual(attempts,[key]);assert.deepEqual([...h.map],Object.entries(store));
+  assert.deepEqual(h.calls.deleted,[]);assert.deepEqual(h.calls.replaced,[]);
+  assert.equal(h.S.isFrozen(),false);assert.equal(proto.setItem,set);
+  assert.deepEqual({...h.S._test.ui},{erase:false,tick:false,typed:'',busy:false});
+  assert.ok(h.S.render('en').includes(h.S.T.en.eraseFailed));
+  h.window.localStorage.removeItem=remove;
+  assert.equal(await confirm(),true);
+  assert.equal(h.map.size,0);assert.equal(h.calls.replaced.length,1);
+ }
 });
