@@ -45,4 +45,3 @@ module.exports = async function quickBuilder({check, device, BASE, axeAt}) {
     } finally { await ctx.close(); }
   });
 };
-

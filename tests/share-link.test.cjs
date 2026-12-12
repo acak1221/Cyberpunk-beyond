@@ -13,12 +13,12 @@ function load(hash='',{lang='ru',App,ROLES,now=Date.UTC(2026,10,10,12,0),modal=t
 }
 // An App stand-in that records imports and notices; `match` is what findImport reports for any sheet.
 function fakeApp({match=null,result={ok:true,id:'new-id',updated:false}}={}){
- const calls=[],notices=[];
- return {calls,notices,notify:m=>notices.push(m),findImport:(c,o)=>(calls.push(['find',plain(o)]),match),importCharacter:(c,o)=>(calls.push(['import',plain(o)]),typeof result==='function'?result(o):result)};
+ const calls=[],notices=[];let received;
+ const firstNotice=new Promise(resolve=>{received=resolve});
+ return {calls,notices,firstNotice,notify:m=>{notices.push(m);received(m)},findImport:(c,o)=>(calls.push(['find',plain(o)]),match),importCharacter:(c,o)=>(calls.push(['import',plain(o)]),typeof result==='function'?result(o):result)};
 }
 const ROLES=[{id:'solo',name:{ru:'Соло',en:'Solo'}}];
 const sheet={id:'remote-id',name:'Ви',role:'solo',rank:4,stats:{INT:6,REF:7,DEX:6,TECH:6,COOL:6,WILL:6,LUCK:6,MOVE:6,BODY:8,EMP:6},extra:{uid:'U',updatedAt:Date.UTC(2026,10,9,17,20)}};
-const tick=()=>new Promise(r=>setTimeout(r,20));
 
 test('a shared character survives the link round trip without pictures or private keys',async()=>{
  const {S}=load();
@@ -49,11 +49,12 @@ test('a short crafted link cannot unpack into megabytes: reading stops at the li
  const fits=await S.unpack(await S.pack({notes:'c'.repeat(limit-1000)}));assert.equal(fits.notes.length,limit-1000);
 });
 
-test('an incoming link that is too big says so instead of calling the link damaged',async()=>{
+test('an incoming link that is too big says so instead of calling the link damaged',{timeout:5000},async()=>{
+ // Decompression finishes asynchronously. Wait for the real notification instead of assuming a 20ms deadline.
  const {S}=load(),bomb=await S.pack({format:'nightcity-red-character',version:1,character:{name:'x',role:'solo',notes:'a'.repeat(1e6)}});
- const app=fakeApp(),{dialogs}=load('#/import/'+bomb,{App:app});await tick();await tick();
+ const app=fakeApp(),{dialogs}=load('#/import/'+bomb,{App:app});await app.firstNotice;
  assert.deepEqual(app.notices,['Лист персонажа слишком большой для импорта.']);assert.equal(dialogs.length,0);assert.equal(app.calls.length,0);
- const app2=fakeApp();load('#/import/zAAAA',{App:app2});await tick();assert.deepEqual(app2.notices,['Ссылка на персонажа повреждена или обрезана.']);
+ const app2=fakeApp();load('#/import/zAAAA',{App:app2});await app2.firstNotice;assert.deepEqual(app2.notices,['Ссылка на персонажа повреждена или обрезана.']);
 });
 
 test('sharing refuses a sheet the other side could not open',async()=>{
