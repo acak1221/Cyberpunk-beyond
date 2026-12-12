@@ -199,7 +199,7 @@ const FEED_KEY='nightcity-red-room-feed',INCOMING_KEY='nightcity-red-room-incomi
 function keepFeed(){try{const list=feed.filter(r=>!r.pending).slice(0,MAX_FEED);if(session&&list.length)global.localStorage.setItem(FEED_KEY,JSON.stringify({code:session.code,feed:list}));else global.localStorage.removeItem(FEED_KEY)}catch{}}
 function loadFeed(){
  try{const s=JSON.parse(global.localStorage.getItem(FEED_KEY)||'null');if(!session||!s||s.code!==session.code||!Array.isArray(s.feed))return [];
-  return s.feed.slice(0,MAX_FEED).filter(r=>r&&typeof r==='object'&&Date.now()-int(r.at,0,Number.MAX_SAFE_INTEGER)<STATE_TTL).map(r=>({who:clip(r.who,40),character:clip(r.character,60),label:clip(r.label,80),detail:clip(r.detail,200),total:int(r.total,-999,9999),crit:['crit','fumble'].includes(r.crit)?r.crit:'',at:int(r.at,0,Number.MAX_SAFE_INTEGER),mine:r.mine===true}))}catch{return []}
+  return s.feed.slice(0,MAX_FEED).filter(r=>r&&typeof r==='object'&&Date.now()-int(r.at,0,Number.MAX_SAFE_INTEGER)<STATE_TTL).map(r=>({who:clip(r.who,40),character:clip(r.character,60),label:clip(r.label,80),detail:clip(r.detail,320),total:int(r.total,-999,9999),crit:['crit','fumble'].includes(r.crit)?r.crit:'',at:int(r.at,0,Number.MAX_SAFE_INTEGER),mine:r.mine===true}))}catch{return []}
 }
 // Sheets a player sent and the Game Master has not answered yet are kept for this tab, so reloading the page before pressing
 // «Принять» does not lose them (the player has already been told the sheet arrived).
@@ -791,7 +791,7 @@ async function receive(p){
  }else if(m.t==='roll'&&sub==='e'){
   if(!fresh)return;
   const d=m.d;if(d.init===true&&session.role==='gm')applyInitiative(m.from,clip(d.cid,60),d.total);
-  const item={who:members.get(m.from)?.name||clip(d.who,40),character:clip(d.character,60),label:clip(d.label,80),detail:clip(d.detail,200),total:int(d.total,-999,9999),crit:['crit','fumble'].includes(d.crit)?d.crit:'',at:Date.now(),mine:false};
+  const item={who:members.get(m.from)?.name||clip(d.who,40),character:clip(d.character,60),label:clip(d.label,80),detail:clip(d.detail,320),total:int(d.total,-999,9999),crit:['crit','fumble'].includes(d.crit)?d.crit:'',at:Date.now(),mine:false};
   feed.unshift(item);feed=feed.slice(0,MAX_FEED);keepFeed();repaint();
   if(session.toasts!==false)toast(item);
   const known=members.get(m.from);if(known){known.at=Date.now()}
@@ -1089,7 +1089,7 @@ global.Room={
  roll({label,detail,total,character,initiative,characterId}){
   if(!session)return;
   const text=String(detail||''),crit=/Критический успех|Critical Success/i.test(text)?'crit':/Критический провал|Critical Failure/i.test(text)?'fumble':'';
-  const item={who:clip(session.name,40),character:clip(character,60),label:clip(label,80),detail:clip(text,200),total:int(total,-999,9999),crit,...(initiative===true&&characterId&&(characterId===session.characterId||moreIdsOf().includes(characterId))?{init:true,cid:clip(characterId,60)}:{})};
+  const item={who:clip(session.name,40),character:clip(character,60),label:clip(label,80),detail:clip(text,320),total:int(total,-999,9999),crit,...(initiative===true&&characterId&&(characterId===session.characterId||moreIdsOf().includes(characterId))?{init:true,cid:clip(characterId,60)}:{})};
   const entry={...item,at:Date.now(),mine:true};feed.unshift(entry);feed=feed.slice(0,MAX_FEED);
   keepFeed();
   if(initiative===true&&session.role==='player'){

@@ -1,4 +1,4 @@
-/* Motion layer: view-enter reveals, tab transitions, roll count-up, HP hit/heal
+/* Motion layer: view-enter reveals, tab transitions, roll highlights, HP hit/heal
    pulses, card hover glow, an animated hero skyline and a short boot screen.
    Purely decorative: never touches state, and does nothing when the user asks
    the system for reduced motion. */
@@ -51,13 +51,14 @@ function watchHud(key){
  lastHp=value;lastHpKey=key;
 }
 
-// Roll result card: the big number tumbles for a moment before landing.
-let tumble=null;
+// Emphasize the actual total without writing random numbers into the live status region.
 function countUp(el){
- const final=el.textContent.trim(),n=Number(final);if(!Number.isFinite(n)||el.dataset.counted===final)return;
- el.dataset.counted=final;clearInterval(tumble);
- const lo=Math.max(1,n-9),hi=n+9,started=Date.now();
- tumble=setInterval(()=>{if(Date.now()-started>380||!el.isConnected){clearInterval(tumble);el.textContent=final;el.dataset.counted=final;animate(el,[{transform:'skew(-6deg) scale(1.25)'},{transform:'skew(-6deg) scale(1)'}],{duration:260,easing:EASE});return}el.textContent=String(lo+Math.floor(Math.random()*(hi-lo+1)));el.dataset.counted=el.textContent},40);
+ const final=el.textContent.trim();
+ if(!Number.isFinite(Number(final))||el.dataset.counted===final)return;
+ el.dataset.counted=final;
+ if(reduce())return;
+ const tilt=calm()?'':'skew(-6deg) ';
+ animate(el,[{transform:tilt+'scale(1.16)'},{transform:tilt+'scale(1)'}],{duration:260,easing:EASE});
 }
 function watchNotices(){
  const check=()=>{const total=doc.querySelector('#app-notice.roll-notice.visible .roll-total');if(total)countUp(total)};

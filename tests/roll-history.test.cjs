@@ -50,3 +50,14 @@ test('labels are escaped in the list', () => {
   const { H } = load(); H.add({ label: '<img onerror=1>', detail: '"x"', total: 1 });
   assert.ok(!H.rows().includes('<img'));
 });
+
+test('a flat modifier and all 50 dice survive reload and a repeat; invalid recipes cannot turn into another roll', () => {
+  const { H, store } = load(), calls = [];
+  const replay = {kind:'dice', n:50, sides:100, bonus:-7, label:'Night train'};
+  H.add(roll(30, {replay}));
+  const next = load(store, {dice: (...args) => calls.push(args)}).H;
+  assert.equal(next.replay(next.all()[0].replay), true);
+  assert.deepEqual(calls, [[50, 100, 'Night train', -7]]);
+  for (const bonus of [101, -101, 1.5, '', {}, null]) assert.equal(next.replay({...replay, bonus}), false);
+  assert.equal(calls.length, 1);
+});
