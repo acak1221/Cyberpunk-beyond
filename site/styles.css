@@ -100,6 +100,12 @@ p { color: #bcb5ad; }
 .field, .form-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .field label, label, .field-label { color: #c9c0b8; font-size: 11px; font-weight: 700; letter-spacing: .035em; }
 input:not([type='checkbox']):not([type='radio']), select, textarea, .input, .search { width: 100%; min-height: 42px; padding: 10px 12px; color: #f8f4ed; background: #121214; border: 1px solid #494345; border-radius: 2px; }
+/* WebKit counts a long selected label towards the page width. Keep it
+   inside its field and wrap only where the control can grow with the text. */
+.field > select:where(:not([multiple], [size])) { contain: layout; text-overflow: ellipsis; }
+@supports (field-sizing: content) {
+  .field > select:where(:not([multiple], [size])) { field-sizing: content; white-space: normal; overflow-wrap: anywhere; }
+}
 input::placeholder, textarea::placeholder { color: #817a75; }
 input:hover, select:hover, textarea:hover { border-color: #766763; }
 input:focus, select:focus, textarea:focus { border-color: var(--red); outline: none; }
