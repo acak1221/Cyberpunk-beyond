@@ -72,6 +72,66 @@ test('hp bar percent is clamped and safe', () => {
   assert.equal(C.hpPercent(5, 0), 0); assert.equal(C.hpPercent('x', 'y'), 0);
 });
 
+test('card avatars use initials without breaking accented letters or emoji and preserve portraits', () => {
+  const { C } = load();
+  assert.equal(C.initials('  фи   Ай  '), 'ФА');
+  assert.equal(C.initials('echo'), 'E');
+  assert.equal(C.initials('éva на связи'), 'ÉС');
+  assert.equal(C.initials('👩‍💻 Z'), '👩‍💻Z');
+  assert.equal(C.initials(''), '?');
+  const v = ch('q', 'Ива Фрост', 'netrunner', 3);
+  const html = C.card(v, { lang: 'ru', roleName: 'Нетраннер', hpMax: 30 });
+  assert.match(html, /class="cl-monogram" aria-hidden="true">ИФ<\/span>/);
+  assert.match(html, /class="cl-pin"[^>]+data-cl="pin"[^>]+aria-pressed="false"/);
+  const portrait = '<img class="char-art-photo" alt="Photo" src="portrait.png">';
+  const card = C.card(v, { lang: 'en', portrait, hpMax: 30 });
+  assert.ok(card.includes(portrait));
+  assert.doesNotMatch(card, /cl-monogram/);
+  const hostile = C.card(ch('a"b', '< F', 'bad" onclick="test', 5), { lang: 'en', hpMax: 30 });
+  assert.doesNotMatch(hostile, /onclick="test|< F/);
+});
+
+test('an empty list returns focus to its create button after a move to the bin', () => {
+  const { C,win }=load(); let hit='';
+  win.document.querySelector=s=>({focus(){hit=s}});
+  assert.equal(C.focus('[data-cl="select"]'),true);
+  assert.equal(hit,'.character-grid > .empty [data-action="new"]');
+});
+
+test('multiclass cards show and find the additional role in both languages', () => {
+  const { C,win } = load();
+  win.ROLES = [{ id:'solo',name:{ru:'Соло',en:'Solo'} },{ id:'fixer',name:{ru:'Фиксер',en:'Fixer'} }];
+  for(const file of ['role-line.js','char-tags.js'])vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','site',file),'utf8'),{window:win});
+  const v = ch('q', 'Rain', 'solo', 4);
+  v.extra.advancement={primaryRole:'solo',latestRole:'fixer',additionalRoles:[{role:'fixer',rank:2}]};
+  assert.match(C.card(v, {lang:'ru',hpMax:30}), /Соло 4 · Фиксер 2/);
+  assert.match(C.card(v, {lang:'en',hpMax:30}), /Solo 4 · Fixer 2/);
+  assert.equal(win.CharTags.matches(v,{query:'solo Фиксер rain'}),true);
+  assert.equal(win.CharTags.matches(v,{query:'Соло fixer'}),true);
+});
+
+test('pins are per-device, independent of the sheet and stable within each chosen sort', () => {
+  const h = load(), l = list(), saved = JSON.stringify(l);
+  const toggle = (C, id) => C.handle(click('pin', { dataset: { cl: 'pin', id } }), { lang: 'ru' });
+  assert.equal(toggle(h.C, 'b').rerender, true);
+  toggle(h.C, 'd');
+  assert.deepEqual(plain(h.C.pinnedIds()), ['b', 'd']);
+  const again = load({storage: h.store}).C;
+  for (const [mode, expected] of [['rank', 'dbca'], ['name', 'bdca'], ['opened', 'bdac']]) {
+    again.setSortMode(mode);
+    assert.equal(again.sorted(l, 'en').map(c=>c.id).join(''), expected);
+  }
+  assert.match(again.card(l[1], {lang:'en', hpMax:30}), /data-cl="pin"[^>]+aria-pressed="true"/);
+  toggle(again,'b'); assert.deepEqual(plain(again.pinnedIds()), ['d']);
+  assert.equal(JSON.stringify(l), saved);
+  const broken = load({broken:true}).C;
+  assert.doesNotThrow(()=>toggle(broken, 'a'));
+  assert.deepEqual(plain(broken.pinnedIds()), []);
+  assert.deepEqual(plain(load({storage:{'nc-char-pinned':'{"id":"a"}'}}).C.pinnedIds()), []);
+  const dirty = JSON.stringify(['b', 5, 'b', '', 'c'.repeat(200), null, 'd']);
+  assert.deepEqual(plain(load({storage:{'nc-char-pinned':dirty}}).C.pinnedIds()), ['b','d']);
+});
+
 test('the card: Open is the main action; copy, folder and delete are in the menu; names are escaped', () => {
   const { C } = load();
   const c = ch('a"b', '<img onerror=x>', 'solo', 4, 12);

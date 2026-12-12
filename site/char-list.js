@@ -2,18 +2,20 @@
    and Copy / Folder / Delete behind a «⋯» menu; a sort that is remembered on this device; and a «Выбрать» mode with several
    cards picked and sent to the bin in one step (app.js does the moving and the one undo).
 
-   Nothing here is saved in a sheet. The sort and the times a sheet was last opened live in this browser only (localStorage), so a
+   Nothing here is saved in a sheet. The sort, pins and the times a sheet was last opened live in this browser only (localStorage), so a
    backup, a link and a file are exactly what they were. Selecting is memory only and ends when the page is left. */
 (function(global){
 'use strict';
 const T={
  ru:{sort:'Сортировка',opened:'Недавно открытые',name:'По имени',role:'По роли',rank:'По рангу',
+  pin:'Закрепить в начале списка',unpin:'Открепить',pinError:'Не удалось сохранить закрепление на этом устройстве.',full:'Полное здоровье',
   select:'Выбрать',done:'Готово',all:'Все',none:'Снять выбор',bin:'В корзину',picked:'Выбрано: {n}',pick:'Выбрать: {0}',
   open:'Открыть',more:'Ещё действия: {0}',copy:'Создать копию',folder:'Папка и метки',del:'В корзину',closeFolder:'Готово',
   selectHint:'Отметьте персонажей и отправьте их в корзину. Вернуть можно кнопкой в уведомлении.',
   hp:'HP',hum:'HUM',rank_:'ранг',bar:'HP {a} из {b}',toolsLabel:'Порядок и выбор персонажей',untitled:'Без имени',
   binned:'В корзину перемещено: {n}.',restored:'Возвращено персонажей: {n}.',gone:'Список изменился. Повторите действие.'},
  en:{sort:'Sort',opened:'Recently opened',name:'By name',role:'By role',rank:'By rank',
+  pin:'Pin to top',unpin:'Unpin',pinError:'Could not save your pins on this device.',full:'Full health',
   select:'Select',done:'Done',all:'All',none:'Clear selection',bin:'Move to bin',picked:'Selected: {n}',pick:'Select: {0}',
   open:'Open',more:'More actions: {0}',copy:'Duplicate',folder:'Folder and tags',del:'Move to bin',closeFolder:'Done',
   selectHint:'Tick characters and move them to the bin. The notice has an undo button.',
@@ -30,6 +32,27 @@ const SORT_KEY='nc-char-sort',OPENED_KEY='nc-char-opened',OPENED_KEEP=300,KNOWN_
 
 // ---- what this device remembers (never a sheet's own data)
 const store=()=>{try{return global.localStorage||null}catch{return null}};
+const PIN_KEY='nc-char-pinned';
+const validId=id=>typeof id==='string'&&id.length>0&&id.length<=160;
+function pinnedIds(){
+ try{
+  const ids=JSON.parse(store()?.getItem(PIN_KEY)||'[]');
+  return Array.isArray(ids)?[...new Set(ids.filter(validId))].slice(-KNOWN_KEEP):[];
+ }catch{return []}
+}
+// A redraw reads the pins once for the whole grid. Toggling reads the latest value from other tabs first.
+let pins=new Set(pinnedIds());
+function togglePin(id){
+ if(!validId(id))return false;
+ const next=new Set(pinnedIds());
+ if(next.has(id))next.delete(id);else next.add(id);
+ try{
+  const s=store();if(!s)return false;
+  const ids=[...next].slice(-KNOWN_KEEP);
+  s.setItem(PIN_KEY,JSON.stringify(ids));pins=new Set(ids);
+  return true;
+ }catch{return false}
+}
 function sortMode(){try{const v=store()?.getItem(SORT_KEY);return SORTS.includes(v)?v:'opened'}catch{return 'opened'}}
 function setSortMode(mode){if(!SORTS.includes(mode))return false;try{store()?.setItem(SORT_KEY,mode);return true}catch{return false}}
 function openedMap(){try{const j=JSON.parse(store()?.getItem(OPENED_KEY)||'{}');if(!isObject(j))return {};const out={};for(const [k,v] of Object.entries(j))if(typeof v==='number'&&Number.isFinite(v)&&v>0)out[k]=v;return out}catch{return {}}}
@@ -67,7 +90,7 @@ const nameKey=(c,lang)=>String(c?.name||'').trim().toLocaleLowerCase(L(lang));
 const cmp=(a,b,lang)=>a.localeCompare(b,L(lang),{sensitivity:'base',numeric:true});
 /* A new array in the order of `mode`; the list itself is never touched. «Недавно открытые»: the most recent first, the ones never opened
    keep the order of the list after them. The others break a tie by name, then by place in the list, so the order never jumps. */
-function sortList(list,mode,opened,lang,roleName){
+function sortList(list,mode,opened,lang,roleName,pinned){
  const src=Array.isArray(list)?list.filter(isObject):[];
  const rows=src.map((c,i)=>({c,i,name:nameKey(c,lang),at:num(opened?.[c.id]),rank:num(c.rank),role:String(typeof roleName==='function'?roleName(c):c.role||'').toLocaleLowerCase(L(lang))}));
  const by={
@@ -76,7 +99,22 @@ function sortList(list,mode,opened,lang,roleName){
   role:(a,b)=>cmp(a.role,b.role,lang)||cmp(a.name,b.name,lang),
   rank:(a,b)=>b.rank-a.rank||cmp(a.name,b.name,lang),
  }[SORTS.includes(mode)?mode:'opened'];
- return rows.sort((a,b)=>by(a,b)||a.i-b.i).map(r=>r.c);
+ return rows.sort((a,b)=>(pinned?pinned.has(b.c.id)-pinned.has(a.c.id):0)||by(a,b)||a.i-b.i).map(r=>r.c);
+}
+function sorted(list,lang,roleName){
+ stampNew(list);pins=new Set(pinnedIds());
+ return sortList(list,sortMode(),openedMap(),lang,roleName,pins);
+}
+
+// A glyph is a whole grapheme, even when the handle begins with an emoji sequence.
+let segmenter;
+try{segmenter=new Intl.Segmenter(undefined,{granularity:'grapheme'})}catch{}
+const firstGlyph=s=>segmenter?segmenter.segment(s)[Symbol.iterator]().next().value?.segment:Array.from(s)[0];
+function initials(name){
+ const words=String(name??'').trim().split(/\s+/).filter(Boolean);
+ if(!words.length)return '?';
+ const ends=words.length>1?[words[0],words.at(-1)]:words;
+ return ends.map(w=>firstGlyph(w.toUpperCase())).join('')||'?';
 }
 const hpPercent=(hp,max)=>{max=num(max);return max>0?Math.max(0,Math.min(100,Math.round(num(hp)/max*100))):0};
 const woundOf=(c,max)=>{try{return global.CardInfo?.wound?.(c?.hp,max)||'full'}catch{return 'full'}};
@@ -101,12 +139,44 @@ function menu(c,lang,name){
  const id=esc(c.id);
  return `<details class="cl-menu" data-cl-menu><summary class="cl-more" aria-label="${esc(t(lang,'more',{0:name}))}"><span aria-hidden="true">⋯</span></summary><div class="cl-menu-panel"><button type="button" class="cl-item duplicate-character" data-action="duplicate" data-id="${id}" aria-label="${esc(t(lang,'copy')+': '+name)}">${esc(t(lang,'copy'))}</button><button type="button" class="cl-item" data-cl="folder" data-id="${id}" aria-label="${esc(t(lang,'folder')+': '+name)}">${esc(t(lang,'folder'))}</button><button type="button" class="cl-item cl-danger delete-character-card" data-action="delete-card" data-id="${id}" aria-label="${esc(t(lang,'del')+': '+name)}">${esc(t(lang,'del'))}</button></div></details>`;
 }
+// The card header uses a square crop, just like the portrait editor. A role-coloured
+// monogram takes the place of a missing portrait without editing the sheet.
+const tones={solo:'red',netrunner:'violet',tech:'gold',medtech:'mint',media:'blue',fixer:'gold',lawman:'blue',nomad:'mint',rockerboy:'red',exec:'violet'};
+function identity(c,o,lang,name,pick){
+ const tone=Object.hasOwn(tones,c.role)?tones[c.role]:'red';
+ const image=o?.portrait||`<span class="cl-monogram" aria-hidden="true">${esc(initials(c.name))}</span>`;
+ const roles=global.RoleLine?.entries?.(c);
+ const bio=roles?.length>1?esc(global.RoleLine.text(c,lang))
+   :`${esc(o?.roleName||c.role||'')} <span> / ${esc(t(lang,'rank_'))} ${num(c.rank)}</span>`;
+ const pinned=pins.has(c.id);
+ const pin=`<button class="cl-pin" type="button" data-cl="pin" data-id="${esc(c.id)}" aria-pressed="${pinned}" aria-label="${esc(t(lang,'pin')+': '+name)}" title="${esc(t(lang,pinned?'unpin':'pin'))}">
+  <svg viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M12 2 15 8.5 22 9.4 16.9 14.3 18.2 21.5 12 18 5.8 21.5 7.1 14.3 2 9.4 9 8.5Z"/></svg>
+ </button>`;
+ return `<div class="char-art" data-cl-tone="${tone}">
+  <div class="cl-identity">
+   <span class="cl-avatar">${image}</span>
+   <div class="cl-bio"><h2 dir="auto">${esc(name)}</h2><div class="char-kicker">${bio}</div></div>
+   ${pick||pin}
+  </div>
+ </div>`;
+}
 /* One card of the list. `o`: {lang, roleName, hpMax, portrait (html), extra (html under the actions: the folder line and its editor)}. */
 function card(c,o){
  const lang=L(o?.lang),id=esc(c.id),name=String(c.name||'').trim()||t(lang,'untitled'),max=num(o?.hpMax),hp=num(c.hp),w=woundOf(c,max);
  const pick=selecting?`<label class="cl-pick"><input type="checkbox" data-cl-pick="${id}"${picked.has(c.id)?' checked':''} aria-label="${esc(t(lang,'pick',{0:name}))}"><span aria-hidden="true"></span></label>`:'';
  const info=(()=>{try{return global.CardInfo?.html?.(c,lang,max)||''}catch{return ''}})();
- return `<article class="character-card cl-card${selecting&&picked.has(c.id)?' picked':''}" data-character-card="${id}">${pick}<div class="char-art">${o?.portrait||''}<div class="char-art-grid"></div><span class="char-art-glyph">${esc(name.slice(0,1).toUpperCase())}</span><span class="char-index">NC // ${esc(String(c.role||'').toUpperCase())}</span></div><div class="char-body"><div class="char-kicker">${esc(o?.roleName||c.role||'')} <span> / ${esc(t(lang,'rank_'))} ${num(c.rank)}</span></div><h3>${esc(name)}</h3><div class="cl-hp" data-wound="${w}" role="img" aria-label="${esc(t(lang,'bar',{a:hp,b:max}))}"><i style="width:${hpPercent(hp,max)}%"></i></div><div class="char-meta"><span>${esc(t(lang,'hp'))} <strong>${hp}/${max}</strong></span><span>${esc(t(lang,'hum'))} <strong>${num(c.humanity)}</strong></span>${info}</div><div class="cl-actions"><button class="btn cl-open" type="button" data-action="open" data-id="${id}" aria-label="${esc(t(lang,'open')+': '+name)}">${esc(t(lang,'open'))} <span aria-hidden="true">↗</span></button>${selecting?'':menu(c,lang,name)}</div>${o?.extra||''}</div></article>`;
+ const healthy=w==='full'&&max>0&&hp>=max?`<span class="char-wound" data-wound="full">${esc(t(lang,'full'))}</span>`:'';
+ return `<article class="character-card cl-card${selecting&&picked.has(c.id)?' picked':''}" data-character-card="${id}">
+   ${identity(c,o,lang,name,pick)}
+   <div class="char-body">
+    <div class="cl-stats">
+     <div class="char-meta"><span class="cl-life">${esc(t(lang,'hp'))} <strong>${hp}/${max}</strong></span><span>${esc(t(lang,'hum'))} <strong>${num(c.humanity)}</strong></span>${info}${healthy}</div>
+     <div class="cl-hp" data-wound="${w}" role="img" aria-label="${esc(t(lang,'bar',{a:hp,b:max}))}"><i style="width:${hpPercent(hp,max)}%"></i></div>
+    </div>
+    <div class="cl-actions"><button class="btn cl-open" type="button" data-action="open" data-id="${id}" aria-label="${esc(t(lang,'open')+': '+name)}">${esc(t(lang,'open'))} <span aria-hidden="true">↗</span></button>${selecting?'':menu(c,lang,name)}</div>
+    ${o?.extra||''}
+   </div>
+ </article>`;
 }
 
 // ---- events
@@ -142,6 +212,11 @@ function handle(e,o){
  if(e.type!=='click')return {handled:false};
  const b=el.closest?.('[data-cl]');if(!b)return {handled:false};
  const kind=b.getAttribute?.('data-cl')||b.dataset?.cl;
+ if(kind==='pin'){
+  const id=b.dataset?.id;
+  if(!togglePin(id)){global.App?.notify?.(t(lang,'pinError'));return {handled:true}}
+  return {handled:true,rerender:true,focus:{pin:id}};
+ }
  if(kind==='select'){selecting=true;picked.clear();return {handled:true,rerender:true,focus:'[data-cl="done"]'}}
  if(kind==='done'){leave();return {handled:true,rerender:true,focus:'[data-cl="select"]'}}
  if(kind==='all'){for(const id of visibleIds()||[])picked.add(id);return {handled:true,rerender:true,focus:'[data-cl="all"]'}}
@@ -150,8 +225,20 @@ function handle(e,o){
  if(kind==='folder'){openFolder(b);return {handled:true}}
  return {handled:false};
 }
-// Puts the focus where a redraw left it: the control that was in use, or the sort field when that one is gone.
-function focus(selector){try{const el=(selector&&doc?.querySelector?.(selector))||doc?.querySelector?.('[data-cl-sort]');if(!el)return false;el.focus({preventScroll:true});return true}catch{return false}}
+// Puts the focus on the same control after a redraw. In an empty list the toolbar is
+// hidden, so the create button is the next available action after binning the last sheet.
+function focus(selector){
+ try{
+  const create=doc?.querySelector?.('.character-grid > .empty [data-action="new"]');
+  if(create){create.focus();return true}
+  const pin=selector?.pin;
+  const control=pin?[...doc.querySelectorAll('[data-cl="pin"]')].find(b=>b.dataset.id===pin):selector&&doc?.querySelector?.(selector);
+  const el=control||doc?.querySelector?.('[data-cl-sort]');if(!el)return false;
+  el.focus({preventScroll:true});
+  if(pin)el.closest('[data-character-card]')?.scrollIntoView({block:'nearest'});
+  return true;
+ }catch{return false}
+}
 const closeMenus=except=>{try{for(const m of doc?.querySelectorAll?.('[data-cl-menu][open]')||[])if(m!==except)m.removeAttribute('open')}catch{}};
 doc?.addEventListener?.('click',e=>{const m=e.target?.closest?.('[data-cl-menu]');closeMenus(m||null)});
 doc?.addEventListener?.('keydown',e=>{if(e.key!=='Escape')return;const m=e.target?.closest?.('[data-cl-menu][open]')||doc?.querySelector?.('[data-cl-menu][open]');if(!m)return;m.removeAttribute('open');try{m.querySelector('summary')?.focus?.()}catch{}});
@@ -159,6 +246,6 @@ doc?.addEventListener?.('keydown',e=>{if(e.key!=='Escape')return;const m=e.targe
 doc?.addEventListener?.('click',e=>{const b=e.target?.closest?.('[data-cl-folder-done]');if(!b)return;const d=b.closest('[data-char-tags-edit]');if(d){d.open=false;try{d.closest('[data-character-card]')?.querySelector?.('.cl-more')?.focus?.()}catch{}}});
 
 global.CharList={T,t,SORTS,noteNew,stampNew,sync,sortMode,setSortMode,openedMap,touch,sortList,hpPercent,bar,card,handle,focus,leave,isSelecting,pickedIds,prune,
-  sorted:(list,lang,roleName)=>{stampNew(list);return sortList(list,sortMode(),openedMap(),lang,roleName)},
+  sorted,initials,pinnedIds,
  _test:{reset(){leave();lastTouch={id:'',at:0}},picked}};
 })(typeof window!=='undefined'?window:globalThis);
