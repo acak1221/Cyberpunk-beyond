@@ -29,17 +29,18 @@
     { stems: ['еда', 'еду', 'food', 'ration'], test: ids('gear-food-stick', 'gear-mre', 'gear-kibble-pack') },
   ];
   const norm = s => String(s || '').trim().toLocaleLowerCase().replace(/ё/g, 'е');
-  const ruleFor = q => RULES.filter(r => r.stems.some(s => {
-    const st = norm(s);
-    return q.startsWith(st) && q.length <= st.length + 3;
-  }));
+  // Search all the cards with one query. The palette prepares this predicate once per
+  // search, so every new keystroke scans the dictionary once instead of once per item.
+  const matcher = query => {
+    const q = norm(query);
+    const rules = q.length < 3 ? [] : RULES.filter(r => r.stems.some(s => q.startsWith(s) && q.length <= s.length + 3));
+    return item => !!item && rules.some(r => r.test(item));
+  };
   window.CatalogSearch = {
-    RULES,
+    RULES, matcher,
     // true when the everyday word in `query` points at this catalog item
     matches(query, item) {
-      const q = norm(query);
-      if (q.length < 3 || !item) return false;
-      return ruleFor(q).some(r => r.test(item));
+      return matcher(query)(item);
     },
   };
 })();

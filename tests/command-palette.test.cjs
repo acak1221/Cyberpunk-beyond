@@ -209,3 +209,95 @@ test('after a roll the keyboard follows the chip, so Details and Again can be us
   d.C.open(); const root = d.root(); root.input.value = 'уклон'; d.doc.fire('input', { target: root.input }); d.doc.fire('keydown', key('Enter'));
   assert.ok(chip && d.doc.activeElement === chip, 'the focus is on the chip');
 });
+
+test('a theme in either language selects only that theme, including black when the control is present', () => {
+  const C = P();
+  for (const lang of ['en', 'ru']) {
+    const entries = C.build({ ...SRC, lang, blackTheme: true });
+    for (const [mode, queries] of [['light',['light','светлая']],['dark',['dark','темная']],['auto',['auto','авто']],['black',['black','чёрная']]]) {
+      for (const q of queries) eq(C.rank(entries, q).filter(e => e.run.type === 'theme').map(e => e.run.mode), [mode]);
+    }
+  }
+  const h = load(['command-palette.js']); h.win.App = {};
+  let clicked = 0; h.doc.queries['[data-ui-theme="black"]'] = { click: () => clicked++ };
+  assert.equal(h.win.CommandPalette.run({run:{type:'theme',mode:'black'}}), true);
+  assert.equal(clicked, 1);
+});
+
+test('rank: exact bilingual names come before prefixes, then text matches. Both layout mistakes can be corrected', () => {
+  const C = P(), entries = C.build({ ...SRC, rules:[
+    { id:'other', label:'Проверка', body:'Что означает ранение и когда оно проходит?' },
+    { id:'prefix', label:'Ранение глаза', alt:'Eye injury' },
+    { id:'exact', label:'Ранение', alt:'Injury', page:187 },
+  ]});
+  assert.equal(C.rank(entries, 'ранение')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'injury')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'означает проходит')[0].id, 'rule:other');
+  assert.equal(C.rank(entries, 'стр. 187')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'p. 187')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'erKjy')[0].id, 'skill:v1:Evasion');
+  assert.equal(C.rank(entries, 'умфышщт')[0].id, 'skill:v1:Evasion');
+  assert.equal(C.rank(entries, 'уклон zzz').length, 0);
+  assert.equal(C.rank(entries, '', 3).length, 3);
+});
+
+test('screen names can be typed in the other language and blank rows never break the command list', () => {
+  const C = P();
+  const entries=C.build({lang:'en',screens:[{view:'settings',label:'Settings'}],current:{id:'v1',skills:[null,{}]}});
+  assert.equal(C.rank(entries, 'настройки')[0].run.view, 'settings');
+  assert.equal(C.rank(entries, 'настройки')[0].label, 'Settings');
+});
+
+test('Ctrl+K uses the physical key on Russian keyboards. IME, repeat, and another modal are left alone', () => {
+  const d = dialog();
+  d.doc.fire('keydown', key('л', {ctrlKey:true,code:'KeyK'})); assert.ok(d.root());
+  d.doc.fire('keydown', key('л', {ctrlKey:true,code:'KeyK',repeat:true})); assert.ok(d.root());
+  d.doc.fire('keydown', key('Escape', {isComposing:true})); assert.ok(d.root());
+  d.doc.fire('keydown', key('Escape')); assert.equal(d.root(), undefined);
+  d.doc.fire('keydown', key('K', {ctrlKey:true,isComposing:true})); assert.equal(d.root(), undefined);
+  d.appEl.inert = true;
+  assert.equal(d.C.open(), false); assert.equal(d.appEl.inert, true);
+});
+
+test('bad local text is escaped, old scroll is cleared on a new query, and results announce their kind', () => {
+  const d = dialog();
+  d.win.CATALOG = [{id:'item-1',name:{ru:'<b>Визор</b>',en:'Visor'},price:250,page:361,details:{ru:'Тест',en:'Test'}}];
+  d.C.open(); const r = d.root();
+  r.list.scrollTop = 400;
+  r.input.value = 'visor'; d.doc.fire('input',{target:r.input});
+  assert.equal(r.list.scrollTop, 0);
+  assert.match(r.list.innerHTML,/&lt;b&gt;Визор/);
+  assert.doesNotMatch(r.list.innerHTML,/<b>Визор/);
+  assert.match(r.list.innerHTML,/aria-label="Каталог/);
+  assert.match(r.list.innerHTML,/250 eb/);
+  assert.match(r.list.innerHTML,/361/);
+  assert.match(r.list.innerHTML,/Visor/);
+});
+
+test('a full-text match shows the local sentence, with markup escaped and the other language kept out', () => {
+  const d = dialog();
+  d.win.RULES = [{id:'test',title:{ru:'Памятка',en:'Notes'},page:80,
+    text:{ru:'Проверка без <b>подсказок</b> даёт результат.',en:'A hidden phrase for the English language.'}}];
+  d.C.open();const r = d.root();
+  r.input.value = 'подсказок'; d.doc.fire('input',{target:r.input});
+  assert.match(r.list.innerHTML,/Проверка без &lt;b&gt;подсказок/);
+  assert.doesNotMatch(r.list.innerHTML,/hidden phrase|<b>/);
+  r.input.value = 'hidden phrase'; d.doc.fire('input',{target:r.input});
+  assert.match(r.list.innerHTML,/Памятка/);
+});
+
+test('a search waiting for a lazy chunk never redirects focus after the player went elsewhere', async () => {
+  const d = dialog(), state = {view:'catalog',catalogQuery:'Маяк'};
+  d.win.App.getState=()=>state; d.win.App.search=()=>true;
+  let complete;
+  d.win.NCLazy={missing:()=>['shop'],ensure:()=>new Promise(r=>{complete=r})};
+  const pending=d.doc.el('section');
+  pending.isConnected=true;pending.setAttribute('role','status');d.doc.queries['.nc-lazy']=pending;
+  const card=d.doc.el('article'),add=d.doc.el('button');add.dataset.id='beacon';card.queries['.catalog-add']=add;
+  d.doc.queries['#catalog-list .catalog-card']=[card];
+  const open=()=>d.C.run({id:'catalog:beacon',run:{type:'search',view:'catalog',query:'Маяк'}});
+  assert.equal(open(),true);state.view='settings';pending.isConnected=false;complete(true);await Promise.resolve();
+  assert.equal(card.focused,0);
+  state.view='catalog';pending.isConnected=true;open();pending.isConnected=false;complete(true);await Promise.resolve();
+  assert.equal(card.focused,1);
+});
