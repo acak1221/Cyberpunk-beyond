@@ -12,7 +12,13 @@
   const KEY = 'nc-wizard-autosave-v1', METHODS = ['complete', 'streetrat', 'edgerunner'], MAX_BYTES = 200000;
   const TITLES = { complete: 'Complete Package', streetrat: 'Streetrat', edgerunner: 'Edgerunner' };
   // Steps the player walks through before the «created» page.
-  const STEPS = { complete: 4, streetrat: 5, edgerunner: 5 };
+  const STEPS = { complete: 4, streetrat: 3, edgerunner: 3 };
+  // The first three screens of a legacy quick draft now share the same step.
+  const quickStep = d => {
+    const n = Number(d?.step);
+    if (!Number.isInteger(n) || n < 0) return 0;
+    return Math.min(2, d.layout === 3 ? n : Math.max(0, n - 2));
+  };
   const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
   const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const scopeKey = scope => String(scope ?? 'unbound').slice(0, 512);
@@ -63,7 +69,7 @@
     const saved = load(options?.storage).scopes[scopeKey(scope)];
     if (!isObject(saved)) return [];
     return METHODS.filter(m => isObject(saved[m]) && isObject(saved[m].data)).map(m => {
-      const d = saved[m].data, step = Number(d.step);
+      const d = saved[m].data, step = m === 'complete' ? Number(d.step) : quickStep(d);
       return {
         method: m, title: TITLES[m], name: typeof d.name === 'string' ? d.name.trim().slice(0, 80) : '',
         step: Number.isInteger(step) && step >= 0 ? Math.min(STEPS[m], step + 1) : 1, steps: STEPS[m], at: String(saved[m].at || '')
@@ -85,5 +91,5 @@
   function quickMethod(options) { try { const m = (options?.storage || storage)?.getItem(QUICK_KEY); return ['streetrat', 'edgerunner'].includes(m) ? m : null; } catch { return null; } }
   const note = lang => lang === 'en' ? 'The draft is saved automatically on this device.' : 'Черновик сохраняется автоматически на этом устройстве.';
 
-  global.WizardAutosave = { KEY, METHODS, read, write, clear, list, offerHTML, note, rememberQuick, quickMethod };
+  global.WizardAutosave = { KEY, METHODS, read, write, clear, list, offerHTML, note, rememberQuick, quickMethod, quickStep };
 })(window);

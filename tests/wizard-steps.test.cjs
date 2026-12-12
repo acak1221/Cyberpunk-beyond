@@ -6,6 +6,23 @@ const err=(step,field,ru='r'+step+field,en='e'+step+field)=>({step,ru,en,field})
 test('progress: no errors means every step before the last is done',()=>{
  const p=plain(W.progress([],4));assert.equal(p.reachable,3);assert.deepEqual(p.states,['done','done','done','ready']);
 });
+
+test('focus on the More disclosure stays in the tab order without opening it',()=>{
+ const summary=el('SUMMARY'),parent={tagName:'DETAILS',open:false};
+ summary.parentElement=parent;
+ assert.equal(W.focus(root({'#more':summary}),'#more'),true);
+ assert.equal(parent.open,false);
+ assert.equal(summary.attrs.tabindex,undefined);
+});
+
+test('focus opens collapsed choices and nested skill lists before focusing the requested field',()=>{
+ const outer={open:false},inner={open:false},input=el('INPUT');
+ inner.parentElement=outer;input.parentElement=inner;
+ input.focus=()=>assert.ok(inner.open && outer.open);
+ outer.tagName=inner.tagName='DETAILS';
+ assert.equal(W.focus(root({'#level':input}),'#level'),true);
+ assert.ok(outer.open && inner.open);
+});
 test('progress: the first unfinished step is the frontier, later steps are locked',()=>{
  const p=plain(W.progress([err(1,'a'),err(2,'b'),err(3,'c')],4));assert.equal(p.reachable,1);assert.deepEqual(p.states,['done','todo','locked','locked']);
  assert.deepEqual(plain(W.progress([err(3,'x')],5).states),['done','done','done','todo','locked']);
