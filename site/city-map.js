@@ -450,6 +450,8 @@ function view(c){
  return v;
 }
 const isOpen=id=>openId!==null&&openId===String(id??'');
+// A shortcut to the tracker should leave this campaign's map without resetting its zoom, pins or filters.
+function close(id){if(!isOpen(id))return false;openId=null;return true}
 const stopsOf=(map,id)=>(map.route||[]).map((x,i)=>x===id?i+1:0).filter(Boolean);
 function pinLabel(p,map,t){
  const stops=stopsOf(map,p.id);
@@ -853,7 +855,7 @@ wire();
 global.CityMap={TYPES,GLYPH,MAX_PINS,MAX_SHARED,MAX_ROUTE,MAX_NAME,MAX_NOTE,MAX_BYTES,TTL,MAX_DISTRICTS,MAX_DNAME,MAX_NPC,MAX_QUERY,PIC_SIDE,PIC_CHARS,
  clean,read,foreign,blank,write,addPin,updatePin,movePin,removePin,restorePin,toggleRoute,clearRoute,setCrew,setShown,typesUsed,filterPins,counts,kidsOf,addDistrict,renameDistrict,removeDistrict,restoreDistrict,setDistrict,setParent,setFaction,addNpc,removeNpc,npcOf,nudge,
  fit,validPic,loadPic,savePic,keepPic,dropPic,sweep,freeSpot,
- isOpen,page,card,owns,handle,
+ isOpen,close,page,card,owns,handle,
  payload,cleanShared,publish,receive,roomCard,statusText,
  // The Game Master role came (back) to this device: whoever held it in between sent a map of their own, so the next
  // publish goes out even when this device's map has not changed since it last sent it.

@@ -14,7 +14,7 @@ const T={
   partial:(n,total)=>`Показано ${n} из ${total}`,more:'Показать ещё',layout:q=>`Другая раскладка — «${q}»`,
   count:n=>n?`Найдено: ${n}`:'Ничего не найдено',none:'Ничего не найдено. Попробуйте другое слово.',
   kinds:{screen:'Раздел',character:'Персонаж',skill:'Навык',catalog:'Каталог',rule:'Правила',campaign:'Кампания',action:'Действие'},
-  rollSkill:n=>`Бросить ${n}`,nextTurn:'Следующий ход',nextTurnHint:'Трекер кампании',openGm:'Открыть ведущего',openGmHint:'Инструменты ведущего',
+  rollSkill:n=>`Бросить ${n}`,nextTurn:'Следующий ход',openGm:'Открыть ведущего',openGmHint:'Инструменты ведущего',
   quickDice:'Бросить кубик',quickDiceHint:'Быстрые кубики',newChar:'Создать персонажа',newCharHint:'Выбор способа',
   open:'Открыть',skillHint:(who,lvl)=>`${who} · уровень ${lvl} · без LUCK и разового модификатора листа`,roundHint:n=>`Раунд ${n}`,untitled:'Без имени',
   verbs:'бросить бросок проверка',recent:'Недавнее',gmPlayer:'Сейчас режим игрока: в меню раздел скрыт',toEnglish:'Переключить на английский',toRussian:'Русский язык',langHint:'Язык',
@@ -27,7 +27,7 @@ const T={
   partial:(n,total)=>`Showing ${n} of ${total}`,more:'Show more',layout:q=>`Other keyboard layout — “${q}”`,
   count:n=>n?`Results: ${n}`:'No results',none:'Nothing found. Try another word.',
   kinds:{screen:'Screen',character:'Character',skill:'Skill',catalog:'Catalog',rule:'Rules',campaign:'Campaign',action:'Action'},
-  rollSkill:n=>`Roll ${n}`,nextTurn:'Next turn',nextTurnHint:'Campaign tracker',openGm:'Open Game Master tools',openGmHint:'Game Master',
+  rollSkill:n=>`Roll ${n}`,nextTurn:'Next turn',openGm:'Open Game Master tools',openGmHint:'Game Master',
   quickDice:'Roll a die',quickDiceHint:'Quick dice',newChar:'Create a character',newCharHint:'Choose a method',
   open:'Open',skillHint:(who,lvl)=>`${who} · level ${lvl} · no LUCK or one-off sheet modifier`,roundHint:n=>`Round ${n}`,untitled:'Untitled',
   verbs:'roll check',recent:'Recent',gmPlayer:'Player mode is on: the section is hidden in the menu',toEnglish:'English',toRussian:'Switch to Russian',langHint:'Language',
@@ -60,7 +60,7 @@ const THEMES=[
 ];
 
 /* src: {lang, screens:[{view,label}], characters:[{id,name,role}], current:{id,name,skills:[{key,ru,en,level}]}|null,
-   catalog:[{id,label,hint}], rules:[{id,label,hint}], campaigns:[{id,name,round}], canNextTurn, hasGm}.
+   catalog:[{id,label,hint}], rules:[{id,label,hint}], campaigns:[{id,name,round}], nextTurnId, hasGm}.
    Returns entries {id,kind,label,hint,n,k,w,run}: n is the normalized label, k the normalized extra words, run a plain
    description of what to do (executed by run()). */
 function build(src){
@@ -71,7 +71,8 @@ function build(src){
   out.push({id:`${kind}:${id}`,kind,label:l,hint:str(hint,160),n:normalize(match||l),k:normalize(words),
    alt,other:normalize(alt),page,body:normalize(str(extra.body,3000)),preview:str(extra.preview,1500),w:WEIGHT[kind]||0,run});
  };
- if(src?.canNextTurn)add('action','next-turn',t(lang,'nextTurn'),t(lang,'nextTurnHint'),'turn next round initiative ход следующий раунд инициатива трекер',{type:'next-turn'});
+ const turn=src?.nextTurnId&&list(src.campaigns).find(c=>c?.id===src.nextTurnId);
+ if(turn)add('action','next-turn',t(lang,'nextTurn'),`${turn.name||t(lang,'untitled')} · ${t(lang,'roundHint')(turn.round||1)}`,'turn next round initiative ход следующий раунд инициатива трекер',{type:'next-turn',id:turn.id});
  add('action','quick-dice',t(lang,'quickDice'),t(lang,'quickDiceHint'),'d10 dice roll кубик бросок кость',{type:'quick-dice'});
  add('action','new-character',t(lang,'newChar'),t(lang,'newCharHint'),'new create builder новый создать персонаж',{type:'view',view:'builder-choice'});
  add('action','lang',t(lang,lang==='en'?'toRussian':'toEnglish'),t(lang,'langHint'),'language язык english русский',{type:'lang',lang:lang==='en'?'ru':'en'});
@@ -149,13 +150,22 @@ const RECENT='palette-recent',RECENT_MAX=5;
 function recents(){try{const v=global.UIMemory?.get(RECENT,[],x=>Array.isArray(x)&&x.every(i=>typeof i==='string'&&i.length<=200));return Array.isArray(v)?v.slice(0,RECENT_MAX):[]}catch{return []}}
 function remember(id){try{global.UIMemory?.set(RECENT,[id,...recents().filter(x=>x!==id)].slice(0,RECENT_MAX))}catch{}}
 function mem(name){try{return global.UIMemory?.get(name,null,v=>typeof v==='string')||null}catch{return null}}
+// Use the campaign shown on Home. An open tracker in another tab or a stale
+// selection must never redirect a turn to a different campaign.
+function nextTurnId(campaigns){
+ if(!global.Home?.nextTurn||!global.Campaigns?.select||!global.App?.setView)return null;
+ const id=global.Home.model?.({campaigns,lastCampaign:mem('home-campaign')})?.campaign?.id;
+ if(!id||id.length>120)return null;
+ const camp=campaigns.find(c=>c?.id===id);
+ return list(camp?.roster).some(row=>row&&typeof row==='object'&&row.out!==true)?id:null;
+}
 function sources(){
  const A=global.App,state=A?.getState?.()||{},l=lang(),chars=list(state.characters);
  const screens=[...(doc?.querySelectorAll?.('#app-sidebar .nav-item')||[])].map(el=>({view:el.dataset?.view,label:el.querySelector('.nav-text')?.textContent?.trim()||el.getAttribute('title')||''})).filter(s=>s.view);
  const last=mem('home-char'),char=chars.find(c=>c.id===state.active)||chars.find(c=>c.id===last)||chars[0]||null;
  const labels=global.SKILL_LABELS||{};
  const current=char?{id:char.id,name:char.name,skills:Object.keys(labels).map(key=>({key,ru:labels[key]?.ru,en:labels[key]?.en,level:char.skills?.[key]}))}:null;
- const camps=list(state.campaigns),roles=list(global.ROLES),other=l==='en'?'ru':'en';
+ const camps=list(state.campaigns).filter(c=>c?.id),roles=list(global.ROLES),other=l==='en'?'ru':'en';
  const page=n=>n?`${t(l,'page')} ${n}`:'';
  const join=(...parts)=>parts.filter(Boolean).join(' · ');
  return {
@@ -166,7 +176,7 @@ function sources(){
    return {id:c.id,name:c.name,role:name?.[l]||c.role,words:join(name?.ru,name?.en,c.role)};
   }),
   campaigns:camps.map(c=>({id:c.id,name:c.name,round:Number(c.round)||1})),
-  canNextTurn:camps.some(c=>list(c.roster).length),hasGm:true,
+  nextTurnId:nextTurnId(camps),hasGm:true,
   catalog:list(global.CATALOG).map(i=>({
    id:i.id,label:i.name?.[l]||i.name?.en||'',alt:i.name?.[other],page:i.page,
    hint:join(Number.isFinite(i.price)?i.price+' eb':i.priceNote?.[l],i.custom?t(l,'custom'):page(i.page)),
@@ -222,7 +232,13 @@ function run(entry){
   case 'open':return A.open?.(r.id)===true;
   case 'roll':return A.rollSkill?.(r.id,r.skill)===true;
   case 'campaign':return global.Home?.openCampaign?.(r.id)===true;
-  case 'next-turn':return global.Home?.nextTurn?.()===true;
+  case 'next-turn':{
+   if(!r.id||!global.Home)return false;
+   if(r.id!==nextTurnId(list(A.getState?.()?.campaigns))){
+    A.notify?.(global.Home.t(lang(),'changed'));return false;
+   }
+   return global.Home.nextTurn(r.id)===true;
+  }
   case 'quick-dice':return global.QuickDice?.open?.()===true;
   case 'search':return search(entry,A);
   case 'lang':{if(r.lang!=='ru'&&r.lang!=='en')return false;const b=doc.querySelector(`[data-action="lang"][data-lang="${r.lang}"]`);if(!b)return false;b.click();return true}

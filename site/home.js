@@ -12,10 +12,12 @@ const T={
   nobody:'В списке пока никого',openTracker:'Открыть трекер',nextTurn:'Следующий ход',room:'Комната',online:'на связи',offline:'нет связи',
   yourTurn:'ваш ход',openRoom:'Открыть комнату',lastView:n=>`Вы остановились: ${n}`,back:'Вернуться',
   turnMoved:'Ход передан.',undo:'Вернуть',
+  allOut:'Все участники выбыли',out:'Выбыл',missing:'Персонаж не найден',
   chars:'Ваши персонажи',allChars:'Все персонажи',newChar:'Новый персонаж',quickChar:'Быстрое создание',
-  heroKicker:'Первый запуск',heroTitle:'Добро пожаловать в Night City',heroLead:'Всё хранится только в вашем браузере, без аккаунтов и серверов. С чего начнём?',
-  pathCreate:'Создать персонажа за две минуты',pathCreateSub:'Быстрый мастер: роль, характеристики и снаряжение.',
-  pathJoin:'Присоединиться к игре по ссылке',pathJoinSub:'Ведущий пришлёт ссылку или код комнаты.',rulesLink:'Или откройте правила',
+  welcome:'Добро пожаловать в',intro:'Листы персонажей, кубики и инструменты ведущего. Данные хранятся в вашем браузере и доступны без сети.',
+  createShort:'Создать персонажа',createHint:'Быстрый мастер за две минуты',pathCreate:'Создать персонажа за две минуты',
+  joinShort:'Присоединиться к игре',joinHint:'По коду или ссылке ведущего',pathJoin:'Присоединиться к игре по ссылке',rulesLink:'Открыть правила',
+  cash:'Кошелёк',next:'Далее',participants:'Участников',pinned:'Закреплено',quick:'Быстрый доступ',changed:'Очередь изменилась. Проверьте трекер.',
   rank:'ранг',untitled:'Без имени'
  },
  en:{
@@ -24,10 +26,12 @@ const T={
   nobody:'Nobody in the list yet',openTracker:'Open tracker',nextTurn:'Next turn',room:'Room',online:'connected',offline:'offline',
   yourTurn:'your turn',openRoom:'Open the room',lastView:n=>`You left off at: ${n}`,back:'Go back',
   turnMoved:'Turn passed on.',undo:'Undo',
+  allOut:'Everyone is out of the fight',out:'Out of the fight',missing:'Character not found',
   chars:'Your characters',allChars:'All characters',newChar:'New character',quickChar:'Quick builder',
-  heroKicker:'First launch',heroTitle:'Welcome to Night City',heroLead:'Everything stays in your browser: no accounts, no servers. Where to start?',
-  pathCreate:'Create a character in two minutes',pathCreateSub:'A quick guide: role, STATS and gear.',
-  pathJoin:'Join a game by link',pathJoinSub:'The Game Master will send you a link or a room code.',rulesLink:'Or open the rules',
+  welcome:'Welcome to',intro:'Character sheets, dice and Game Master tools. Your data stays in this browser and works offline.',
+  createShort:'Create a character',createHint:'Start with the two-minute builder',pathCreate:'Create a character in two minutes',
+  joinShort:'Join a game',joinHint:'Use a link or code from the GM',pathJoin:'Join a game by link',rulesLink:'Open rules',
+  cash:'Wallet',next:'Next',participants:'Participants',pinned:'Pinned',quick:'Quick access',changed:'Turn order changed. Check the tracker.',
   rank:'rank',untitled:'Untitled'
  }
 };
@@ -56,12 +60,11 @@ function roomState(pill){
  return {online:/class="room-pill\s+ok/.test(s),turn:/room-pill[^"]*\bturn\b/.test(s),label:label.slice(0,60)};
 }
 function ordered(c){
- return [...list(c?.roster)].sort((a,b)=>{let n=num(b.initiative)-num(a.initiative);if(n)return n;const x=list(a.ties),y=list(b.ties);for(let i=0;i<Math.max(x.length,y.length);i++){n=num(y[i])-num(x[i]);if(n)return n}return num(a.order)-num(b.order)});
+ return list(c?.roster).filter(r=>r&&typeof r==='object').sort((a,b)=>{let n=num(b.initiative)-num(a.initiative);if(n)return n;const x=list(a.ties),y=list(b.ties);for(let i=0;i<Math.max(x.length,y.length);i++){n=num(y[i])-num(x[i]);if(n)return n}return num(a.order)-num(b.order)});
 }
-function campaignInfo(c,characters){
+function campaignInfo(c,characters,lang){
  const roster=ordered(c),i=Math.max(0,Math.trunc(num(c.turnIndex))),cur=roster[i]||null;
- const pc=cur?.kind==='pc'?list(characters).find(x=>x.id===cur.characterId):null;
- const name=cur?(pc?pc.name:cur.name)||'':'';
+ const name=cur?actorName(cur,characters,lang):'';
  return {id:c.id,name:String(c.name||'').slice(0,80),round:Math.max(1,Math.trunc(num(c.round))||1),count:roster.length,turnName:String(name).slice(0,60)};
 }
 /* input: {characters, campaigns, lastChar, lastCampaign, lastView, roomPill}. Never throws on odd data. */
@@ -71,7 +74,7 @@ function model(input){
  const ch=characters.find(c=>c.id===input?.lastChar)||characters[0];
  if(ch){const luck=luckOf(ch);out.character={id:ch.id,name:String(ch.name||''),role:String(ch.role||''),rank:Math.trunc(num(ch.rank)),hp:Math.trunc(num(ch.hp)),hpMax:hpMax(ch),wound:wound(ch),luck:luck.now,luckMax:luck.max}}
  const camp=campaigns.find(c=>c.id===input?.lastCampaign)||campaigns.find(c=>list(c.roster).length)||campaigns[0];
- if(camp)out.campaign=campaignInfo(camp,characters);
+ if(camp)out.campaign=campaignInfo(camp,characters,input?.lang);
  if(RETURN_VIEWS.includes(input?.lastView))out.lastView=input.lastView;
  return out;
 }
@@ -79,16 +82,69 @@ function model(input){
 function mem(name,fallback,validate){try{return global.UIMemory?.get(name,fallback,validate)??fallback}catch{return fallback}}
 function remember(name,value){try{global.UIMemory?.set(name,value)}catch{}}
 
+function actorName(row,characters,lang){
+ const pc=row?.kind==='pc'?list(characters).find(x=>x?.id===row.characterId):null;
+ return String(pc?(pc.name||'Edgerunner'):row?.kind==='pc'?t(lang,'missing'):row?.name||t(lang,'untitled')).slice(0,60);
+}
+function nextActor(c,characters,lang,roster=ordered(c)){
+ const start=Math.trunc(num(c?.turnIndex));
+ if(!roster[start])return '';
+ for(let n=1;n<roster.length;n++){
+  const row=roster[(start+n)%roster.length];
+  if(row&&row.out!==true)return actorName(row,characters,lang);
+ }
+ return '';
+}
+function face(ch){
+ const portrait=global.Portrait?.html?.(ch,'home-portrait',{small:true});
+ const initials=global.CharList?.initials?.(ch.name)||Array.from(String(ch.name||'?'))[0];
+ return `<span class="home-face" aria-hidden="true">${portrait||esc(initials)}</span>`;
+}
 function characterBlock(m,ctx,lang){
  const c=m.character;if(!c)return '';
- const name=c.name||t(lang,'untitled'),roleName=ctx.roleName?.(c)||c.role,state=c.wound?`<span class="home-chip home-chip-${c.wound}">${esc(t(lang,c.wound))}</span>`:'';
+ const original=ctx.state.characters.find(x=>x.id===c.id);
+ const name=c.name||t(lang,'untitled'),roleName=ctx.roleName?.(c)||c.role;
  const pct=c.hpMax>0?Math.max(0,Math.min(100,Math.round(c.hp/c.hpMax*100))):0;
- return `<article class="home-card home-char" aria-labelledby="home-char-name"><div class="home-card-kicker">${esc(t(lang,'lastChar'))}</div><h2 id="home-char-name">${esc(name)}</h2><p class="home-sub">${esc(roleName)}${c.rank?` · ${esc(t(lang,'rank'))} ${c.rank}`:''}</p><div class="home-stats"><span class="home-stat"><small>${esc(t(lang,'hp'))}</small><b>${c.hp}/${c.hpMax}</b></span><span class="home-stat"><small>${esc(t(lang,'luck'))}</small><b>${c.luck}/${c.luckMax}</b></span>${state}</div><div class="home-bar" role="img" aria-label="${esc(t(lang,'hp')+' '+c.hp+'/'+c.hpMax)}"><i style="width:${pct}%"></i></div><div class="home-actions"><button type="button" class="btn primary" data-action="open" data-id="${esc(c.id)}">${esc(t(lang,'open'))} <span aria-hidden="true">↗</span></button><button type="button" class="btn ghost" data-quick-dice-open>${esc(t(lang,'rollDie'))} <span aria-hidden="true">⬡</span></button></div></article>`;
+ const health=c.wound?`<span class="home-chip home-chip-${c.wound}">${esc(t(lang,c.wound))}</span>`:'';
+ const cash=original?.extra?.cash;
+ return `<article class="home-card home-char" aria-labelledby="home-char-name">
+  <div class="home-card-kicker">${esc(t(lang,'lastChar'))}</div>
+  <div class="home-id">${face(original)}<div><h2 id="home-char-name">${esc(name)}</h2>
+  <p class="home-sub">${esc(roleName)}${c.rank?` · ${esc(t(lang,'rank'))} ${c.rank}`:''}</p></div>${health}</div>
+  <div class="home-stats">
+   <span class="home-stat"><small>${esc(t(lang,'hp'))}</small><b>${c.hp}/${c.hpMax}</b></span>
+   <span class="home-stat"><small>${esc(t(lang,'luck'))}</small><b>${c.luck}/${c.luckMax}</b></span>
+   ${Number.isSafeInteger(cash)?`<span class="home-stat"><small>${esc(t(lang,'cash'))}</small><b>${esc(global.Wallet?.format?.(cash)??cash)} eb</b></span>`:''}
+  </div>
+  <div class="home-bar${c.wound?' home-hurt':''}" role="img" aria-label="${esc(t(lang,'hp')+' '+c.hp+'/'+c.hpMax)}"><i style="width:${pct}%"></i></div>
+  <div class="home-actions">
+   <button type="button" class="btn primary" data-action="open" data-id="${esc(c.id)}">${esc(t(lang,'open'))} <span aria-hidden="true">↗</span></button>
+   <button type="button" class="btn ghost" data-quick-dice-open>${global.Icons?.dice||''}${esc(t(lang,'rollDie'))}</button>
+  </div>
+ </article>`;
 }
-function campaignBlock(m,lang){
+function campaignBlock(m,ctx,lang){
  const c=m.campaign;if(!c)return '';
- const line=c.count?`${esc(t(lang,'round')(c.round))}${c.turnName?` · ${esc(t(lang,'turn')(c.turnName))}`:''}`:esc(t(lang,'nobody'));
- return `<article class="home-card home-camp" aria-labelledby="home-camp-name"><div class="home-card-kicker">${esc(t(lang,'campaign'))}</div><h2 id="home-camp-name">${esc(c.name||t(lang,'campaign'))}</h2><p class="home-sub" aria-live="polite">${line}</p><div class="home-actions"><button type="button" class="btn primary" data-home-campaign="${esc(c.id)}">${esc(t(lang,'openTracker'))} <span aria-hidden="true">↗</span></button>${c.count?`<button type="button" class="btn ghost" data-home-next="${esc(c.id)}">${esc(t(lang,'nextTurn'))} <span aria-hidden="true">→</span></button>`:''}</div></article>`;
+ const campaign=ctx.state.campaigns.find(k=>k.id===c.id);
+ const roster=ordered(campaign),active=roster[campaign.turnIndex||0],canAdvance=roster.some(r=>r.out!==true);
+ const next=nextActor(campaign,ctx.state.characters,lang,roster);
+ const who=c.turnName?esc(t(lang,'turn')(c.turnName))+(active?.out===true?' · '+esc(t(lang,'out')):''):'';
+ const line=!c.count?esc(t(lang,'nobody')):!canAdvance?esc(t(lang,'allOut')):[esc(t(lang,'round')(c.round)),who].filter(Boolean).join(' · ');
+ return `<article class="home-card home-camp" aria-labelledby="home-camp-name">
+  <div class="home-card-kicker">${esc(t(lang,'campaign'))}</div>
+  <div class="home-id"><span class="home-face" aria-hidden="true">${global.Icons?.campaigns||'⚑'}</span>
+   <div><h2 id="home-camp-name">${esc(c.name||t(lang,'campaign'))}</h2>
+    <p class="home-sub">${esc(t(lang,'participants'))} · ${c.count}</p>
+   </div>
+  </div>
+  <div class="home-order" aria-live="polite"><b>${line}</b>
+   ${next?`<span class="home-sub">${esc(t(lang,'next'))} · ${esc(next)}</span>`:''}
+  </div>
+  <div class="home-actions">
+   <button type="button" class="btn primary" data-home-campaign="${esc(c.id)}">${esc(t(lang,'openTracker'))} <span aria-hidden="true">↗</span></button>
+   ${canAdvance?`<button type="button" class="btn ghost" data-home-next="${esc(c.id)}">${esc(t(lang,'nextTurn'))} <span aria-hidden="true">→</span></button>`:''}
+  </div>
+ </article>`;
 }
 function roomBlock(m,lang){
  const r=m.room;if(!r)return '';
@@ -100,21 +156,43 @@ function lastViewBlock(m,ctx,lang){
  return `<div class="home-line home-last"><span>${esc(t(lang,'lastView')(label))}</span><button type="button" class="btn ghost small" data-action="navigate" data-view="${esc(m.lastView)}">${esc(t(lang,'back'))}</button></div>`;
 }
 function rows(ctx,lang){
- const chars=list(ctx.state?.characters).slice(0,5);if(!chars.length)return '';
- return `<ul class="home-list">${chars.map(c=>`<li><button type="button" class="home-row" data-action="open" data-id="${esc(c.id)}"><span class="home-row-name">${esc(c.name||t(lang,'untitled'))}</span><span class="home-row-meta">${esc(ctx.roleName?.(c)||c.role||'')} · ${esc(t(lang,'hp'))} ${Math.trunc(num(c.hp))}/${hpMax(c)}</span></button></li>`).join('')}</ul>`;
+ const pinned=new Set(global.CharList?.pinnedIds?.()||[]);
+ const chars=list(ctx.state?.characters).filter(Boolean).sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id))).slice(0,5);
+ if(!chars.length)return '';
+ return `<ul class="home-list">${chars.map(c=>`<li><button type="button" class="home-row" data-action="open" data-id="${esc(c.id)}">
+  ${face(c)}<span class="home-row-id"><span class="home-row-name">${esc(c.name||t(lang,'untitled'))}${pinned.has(c.id)?` <span class="home-star" role="img" aria-label="${esc(t(lang,'pinned'))}">★</span>`:''}</span>
+  <span class="home-row-meta">${esc(ctx.roleName?.(c)||c.role||'')}</span></span>
+  <span class="home-row-hp${wound(c)?' home-low':''}">${esc(t(lang,'hp'))} ${Math.trunc(num(c.hp))}/${hpMax(c)}</span><span class="home-go" aria-hidden="true">↗</span>
+ </button></li>`).join('')}</ul>`;
 }
 function hero(lang){
- return `<section class="home-hero" aria-labelledby="home-hero-title"><div class="home-card-kicker">${esc(t(lang,'heroKicker'))}</div><h1 id="home-hero-title">${esc(t(lang,'heroTitle'))}</h1><p>${esc(t(lang,'heroLead'))}</p><div class="home-paths"><button type="button" class="home-path home-path-main" data-action="start-builder" data-method="streetrat"><strong>${esc(t(lang,'pathCreate'))}</strong><span>${esc(t(lang,'pathCreateSub'))}</span></button><button type="button" class="home-path" data-action="navigate" data-view="room"><strong>${esc(t(lang,'pathJoin'))}</strong><span>${esc(t(lang,'pathJoinSub'))}</span></button></div><button type="button" class="text-link home-rules" data-action="navigate" data-view="rules">${esc(t(lang,'rulesLink'))}</button></section>`;
+ const route=(primary,view,title,hint,caption)=>`<button type="button" class="home-path${primary?' home-path-main':''}" ${primary?'data-action="start-builder" data-method="streetrat"':'data-action="navigate" data-view="room"'} aria-label="${esc(t(lang,caption))}">
+   <span class="home-path-icon">${global.Icons?.[view]||''}</span><span><strong>${esc(t(lang,title))}</strong><small>${esc(t(lang,hint))}</small></span><span aria-hidden="true">↗</span>
+  </button>`;
+ return `<section class="home-hero" aria-labelledby="home-hero-title">
+  <div class="home-scene">
+   <div class="home-splash">
+    <div class="home-eyebrow"><i aria-hidden="true"></i> Cyberpunk RED</div>
+    <h1 id="home-hero-title">${esc(t(lang,'welcome'))} <span>Night City</span></h1>
+    <p>${esc(t(lang,'intro'))}</p>
+    <button type="button" class="home-rules" data-action="navigate" data-view="rules">${global.Icons?.rules||''}${esc(t(lang,'rulesLink'))}<span aria-hidden="true">→</span></button>
+   </div>
+  </div>
+  <div class="home-paths">
+   ${route(true,'characters','createShort','createHint','pathCreate')}
+   ${route(false,'room','joinShort','joinHint','pathJoin')}
+  </div>
+ </section>`;
 }
 /* ctx: {state, lang, roomPill, quick, strip, entry, guide, source, tour, roleName(c), viewLabel(view)}; the strings are the
    home page pieces app.js already builds. */
 function render(ctx){
  if(!ctx||!ctx.state)return '';
- const lang=L(ctx.lang),m=model({characters:ctx.state.characters,campaigns:ctx.state.campaigns,lastChar:mem('home-char',null,id),lastCampaign:mem('home-campaign',null,id),lastView:mem('home-view',null,v=>typeof v==='string'),roomPill:ctx.roomPill});
+ const lang=L(ctx.lang),m=model({lang,characters:ctx.state.characters,campaigns:ctx.state.campaigns,lastChar:mem('home-char',null,id),lastCampaign:mem('home-campaign',null,id),lastView:mem('home-view',null,v=>typeof v==='string'),roomPill:ctx.roomPill});
  const top=m.first?hero(lang)+(ctx.tour||''):(/data-ob-intro/.test(ctx.tour||'')?ctx.tour:'')+
-  `<section class="home-continue" aria-labelledby="home-continue-title"><h1 id="home-continue-title">${esc(t(lang,'continueTitle'))}</h1><div class="home-cards">${ctx.role==='gm'?campaignBlock(m,lang)+characterBlock(m,ctx,lang):characterBlock(m,ctx,lang)+campaignBlock(m,lang)}</div>${roomBlock(m,lang)}${lastViewBlock(m,ctx,lang)}</section>`;
+  `<section class="home-continue" aria-labelledby="home-continue-title"><h1 id="home-continue-title">${esc(t(lang,'continueTitle'))}</h1><div class="home-cards">${ctx.role==='gm'?campaignBlock(m,ctx,lang)+characterBlock(m,ctx,lang):characterBlock(m,ctx,lang)+campaignBlock(m,ctx,lang)}</div>${roomBlock(m,lang)}${lastViewBlock(m,ctx,lang)}</section>`;
  const mine=m.first?'':`<section class="home-chars" aria-labelledby="home-chars-title"><div class="home-head"><h2 id="home-chars-title">${esc(t(lang,'chars'))}</h2><button type="button" class="btn subtle" data-action="navigate" data-view="characters">${esc(t(lang,'allChars'))} <span aria-hidden="true">↗</span></button></div>${rows(ctx,lang)}<div class="home-actions"><button type="button" class="btn ghost" data-action="new">＋ ${esc(t(lang,'newChar'))}</button><button type="button" class="btn ghost" data-action="start-builder" data-method="streetrat">${esc(t(lang,'quickChar'))}</button></div></section>`;
- return `<div class="home">${top}${mine}<div class="quick-grid">${ctx.quick||''}</div>${ctx.strip||''}${ctx.entry||''}${ctx.guide||''}${ctx.source||''}</div>`;
+ return `<div class="home">${top}${ctx.drafts||''}${mine}<section class="home-tools" aria-labelledby="home-tools-title"><h2 id="home-tools-title">${esc(t(lang,'quick'))}</h2><div class="quick-grid">${ctx.quick||''}</div></section>${ctx.strip||''}${ctx.entry||''}${ctx.guide||''}${ctx.source||''}</div>`;
 }
 
 // Remembers what was last open (called by app.js after every drawing) and asks the role once, on the home page.
@@ -142,19 +220,27 @@ function nextTurn(campaignId){
  const A=global.App,C=global.Campaigns;
  const target=id(campaignId)||C?.selectedId?.()||mem('home-campaign',null,id)||list(A?.getState?.().campaigns).find(c=>list(c.roster).length)?.id;
  if(!target||!list(A?.getState?.().campaigns).some(c=>c.id===target)||!C?.select||!A?.setView)return false;
+ global.CityMap?.close?.(target);
  C.select(target);A.setView('campaigns');
  const b=doc?.querySelector?.('[data-campaign-action="next"]');
  if(!b||b.disabled){return true}
- b.click();
+ const moved=C.nextWithUndo?C.nextWithUndo(b,target):b.click();
  // The tracker is drawn again by that click; the focus goes to the same button, so it never falls to the page.
  try{doc.querySelector('[data-campaign-action="next"]')?.focus?.({preventScroll:true})}catch{}
- // The step can be taken back from the notice: it presses the tracker's own «previous turn» button.
- try{const l=A?.lang?.()==='en'?'en':'ru';A?.notifyAction?.(t(l,'turnMoved'),t(l,'undo'),()=>{C.select(target);A.setView('campaigns');const p=doc.querySelector('[data-campaign-action="prev"]');if(p&&!p.disabled)p.click();try{doc.querySelector('[data-campaign-action="next"]')?.focus?.({preventScroll:true})}catch{}})}catch{}
+ if(!moved?.undo)return true;
+ try{
+  const l=A?.lang?.()==='en'?'en':'ru';
+  A?.notifyAction?.([t(l,'turnMoved'),moved.message].filter(Boolean).join(' '),t(l,'undo'),()=>{
+   if(!moved.undo()){A.notify?.(t(l,'changed'));return}
+   try{doc.querySelector('[data-campaign-action="next"]')?.focus?.({preventScroll:true})}catch{}
+  });
+ }catch{}
  return true;
 }
 function openCampaign(campaignId){
  const A=global.App,C=global.Campaigns;
  if(!id(campaignId)||!C?.select||!A?.setView||!list(A.getState?.().campaigns).some(c=>c.id===campaignId))return false;
+ global.CityMap?.close?.(campaignId);
  C.select(campaignId);remember('home-campaign',campaignId);A.setView('campaigns');
  try{doc.querySelector('#main-content')?.focus?.({preventScroll:true})}catch{}
  return true;
@@ -165,5 +251,5 @@ if(doc?.addEventListener)doc.addEventListener('click',e=>{
  if(next)nextTurn(next.getAttribute?.('data-home-next')||next.dataset?.homeNext);
 });
 
-global.Home={askRole,model,render,afterRender,nextTurn,openCampaign,roomState,wound,hpMax,luckOf,RETURN_VIEWS,t};
+global.Home={askRole,model,nextActor,render,afterRender,nextTurn,openCampaign,roomState,wound,hpMax,luckOf,RETURN_VIEWS,t};
 })(typeof window!=='undefined'?window:globalThis);
