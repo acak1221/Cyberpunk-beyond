@@ -370,7 +370,8 @@
       if (expected.paidFrom && p.total) {
         const { paidFrom } = allocate(p.total, left, Object.keys(left));
         // Keep a real budget in mode: existing sheets use it to distinguish creation purchases.
-        p.mode = Object.keys(paidFrom).at(-1);
+        // Any contribution from a starting budget keeps the creation-time installation default.
+        p.mode = Object.keys(paidFrom)[0];
         if (Object.keys(paidFrom).length > 1) p.paidFrom = paidFrom;
       }
       index++;
@@ -557,9 +558,9 @@
     let manual = null;
     // Settles what the cart is paid from for the buyer on screen: their own choice while it is usable, else the default.
     function tune() {
-      const c = buyer();
-      if (manual && !(c && manual.id === c.id && (manual.mode === 'cash' || manual.mode === 'split' || (budgets(c)[manual.mode] ?? 0) > 0))) manual = null;
-      const wasSplit = c && cart.mode === 'split' && cart.lines.length && (budgets(c).gearBudget > 0 || budgets(c).fashionBudget > 0);
+      const c = buyer(), b = budgets(c), starting = b.gearBudget > 0 || b.fashionBudget > 0;
+      if (manual && !(c && manual.id === c.id && (manual.mode === 'cash' || (manual.mode === 'split' ? starting : b[manual.mode] > 0)))) manual = null;
+      const wasSplit = starting && cart.mode === 'split' && cart.lines.length;
       const next = manual?.mode || (wasSplit ? 'split' : pickMode(c, cart, host.catalog()));
       if (next === cart.mode) return false;
       cart.mode = next; review = null;
@@ -662,7 +663,7 @@
       if (!token || host.epoch() !== token.epoch || !host.current(token.c, token.scope) || buyer() !== token.c) { paint(); host.stale(); return; }
       const r = checkout(token.c, cart, host.catalog(), lang, { confirmed: true, signature: token.signature });
       if (!r.ok) { paint(); host.notify(r.reason === 'stale' ? r.message : t(lang, 'blocked') + ': ' + r.message); focus('#shop-cart-title'); return; }
-      clear(cart); manual = null; persist();
+      clear(cart); persist();
       // New armor goes straight onto a bare location; the receipt says what was put on and what is still unprotected.
       try { r.armor = window.GearFlow?.wearBought?.(token.c, r.created, lang) || null; } catch { r.armor = null; }
       receipt = { ...r, buyerId: token.c.id, buyerName: host.nameOf(token.c) };

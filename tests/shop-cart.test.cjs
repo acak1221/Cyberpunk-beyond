@@ -24,6 +24,33 @@ test('totals: lines are priced in order and the plan reports what is paid and wh
   assert.equal(SC.toggleText('en', p), 'Cart: 3 · 200 eb'); assert.equal(SC.toggleText('ru', p), 'Корзина: 3 · 200 eb');
 });
 
+test('a manual source remains selected for another order until that budget is closed', () => {
+  const r = rig({people:[person({cash:500,gearBudget:600,fashionBudget:800})]});
+  r.ctl.setMode('cash');
+  for(let i=0;i<2;i++){
+    r.click('cart-add',{id:'gear-agent'});
+    r.click('cart-review');
+    r.click('cart-pay');
+  }
+  assert.equal(r.saved.length,2);
+  assert.deepEqual(plain(SC.budgets(r.world.people[0])),{cash:300,gearBudget:600,fashionBudget:800});
+  r.ctl.setMode('split');
+  assert.equal(r.ctl.cart.mode,'split');
+  Object.assign(r.world.people[0].extra,{gearBudget:0,fashionBudget:0});
+  r.ctl.changed();
+  assert.equal(r.ctl.cart.mode,'cash');
+});
+
+test('a cash top-up on starting cyberware retains creation mode and the exact split', () => {
+  const c=person({gearBudget:499,cash:1}), cart=cartOf(LINK);
+  SC.setMode(cart,'split');
+  const p=SC.plan(c,cart,CATALOG,'ru');
+  assert.ok(SC.checkout(c,cart,CATALOG,'ru',{confirmed:true,signature:p.signature}).ok);
+  const purchase=c.extra.items[0].purchase;
+  assert.equal(purchase.mode,'gearBudget');
+  assert.deepEqual(plain(purchase.paidFrom),{gearBudget:499,cash:1});
+});
+
 test('a discount or markup changes which budget can cover a cart', () => {
   const cart = cartOf(PISTOL), c = person({ cash: 60, gearBudget: 40 });
   SC.setAdjust(cart, -20);
