@@ -2,6 +2,28 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),fs=requir
 const load=()=>import('../scripts/strip.mjs');
 const site=path.join(__dirname,'..','site');
 
+test('CSS removes formatting and comments, keeps selectors, literals, escape boundaries and math intact',async()=>{
+ const {stripCss}=await load();
+ const src='/* layout */\n.card  :hover, .button > .icon { \n  content: "  /*literal*/   ";  width: calc(100% - 10px); \n}\n';
+ assert.equal(stripCss(src),'.card  :hover, .button > .icon{content: "  /*literal*/   ";width: calc(100% - 10px);}\n');
+ const special=String.raw`.photo{background:url(data:image/x,/*literal*/);--word: var(--a, );}.a/**/b{content:'  ';}`;
+ assert.equal(stripCss(special),special+'\n');
+ assert.equal(stripCss('.\\31  .other { display: block; }'),'.\\31  .other{display: block;}\n');
+ assert.match(stripCss('/*! copyright */\n.title { color: red; }'),/^\/\*! copyright \*\//);
+ assert.throws(()=>stripCss('a{/* never closed'),/comment/i);
+});
+
+test('all stylesheets compact without changing on a second pass',async()=>{
+ const {stripCss}=await load();
+ let before=0,after=0;
+ for(const f of fs.readdirSync(site).filter(n=>n.endsWith('.css'))){
+  const css=fs.readFileSync(path.join(site,f),'utf8'),out=stripCss(css);
+  assert.equal(stripCss(out),out,f);
+  before+=Buffer.byteLength(css);after+=Buffer.byteLength(out);
+ }
+ assert.ok(after<before*0.92,'at least 8% smaller in total');
+});
+
 test('comments, indentation, trailing blanks and empty lines go; code and line breaks stay',async()=>{
  const {stripJs}=await load();
  const out=stripJs('/* header\n   more */\nconst a = 1;   // one\n\n\n   function f(x) {\n      return x + a; /* inline */\n   }\n');

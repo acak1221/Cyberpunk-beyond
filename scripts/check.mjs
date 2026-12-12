@@ -1,6 +1,6 @@
 // Syntax-checks every browser script and verifies index.html references existing files.
 import { readFile, readdir, access } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { Script } from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,9 +8,15 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const site = path.join(root, 'site');
 let failed = false;
 
+// Parse in the same classic-script mode as index.html without evaluating any browser code.
+// Starting a fresh Node process for every file was slow and inherited the package's ES module mode.
 for (const name of (await readdir(site)).filter(n => n.endsWith('.js'))) {
-  const result = spawnSync(process.execPath, ['--check', path.join(site, name)], { encoding: 'utf8' });
-  if (result.status !== 0) { failed = true; console.error(`✗ ${name}\n${result.stderr}`); }
+  try {
+    new Script(await readFile(path.join(site, name), 'utf8'), { filename: name });
+  } catch (error) {
+    failed = true;
+    console.error(`✗ ${name}\n${error.stack || error}`);
+  }
 }
 
 const index = await readFile(path.join(site, 'index.html'), 'utf8');
