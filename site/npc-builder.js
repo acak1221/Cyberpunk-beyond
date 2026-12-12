@@ -419,7 +419,10 @@ function handle(e,lang){
   if(f==='campaign'){ui.campaign=String(target.value??'');return true}
   if(f==='count'){
    ui.count=int(String(target.value??''),0,window.NpcLibrary?.MAX_COPIES||20,0);
-   const b=root.querySelector?.('[data-nb-action="save"]');if(b)b.textContent=saveLabel(T[l],copiesOf(campaignsOf(appState())));
+   // WebKit sends change on blur between mousedown and mouseup. Replacing the same text
+   // node under the pointer at that point cancels the click on Save.
+   const b=root.querySelector?.('[data-nb-action="save"]'),label=saveLabel(T[l],copiesOf(campaignsOf(appState())));
+   if(b&&b.textContent!==label)b.textContent=label;
    return true}
   if(e.type!=='change'||(f!=='arch'&&f!=='tier'))return false;
   if(f==='arch'){if(!archetypes().some(x=>x.id===target.value))return false;ui.arch=target.value}
