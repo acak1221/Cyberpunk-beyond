@@ -3,11 +3,46 @@
 .hud-chip.dt-session small { letter-spacing: .04em; }
 .hud-chip.dt-session-undo { border-color: var(--yellow, #e8c547); }
 
-.dt-jump { display: none; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.dt-jump { display: none; flex-direction: column; gap: 10px; margin: 0 0 12px; min-width: 0; }
 .sheet-extras[data-active-tab="life"] .dt-jump { display: flex; }
-.dt-jump button { flex: 0 0 auto; min-height: 40px; padding: 8px 12px; border: 1px solid var(--border, #514643); border-radius: 6px; color: var(--text, #e9d8c8); background: var(--panel, #242021); font: inherit; font-size: 13px; cursor: pointer; }
+.dt-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.dt-jump button { min-height: 44px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--border, #514643); border-radius: 6px; color: var(--text, #e9d8c8); background: var(--panel, #242021); font: inherit; font-size: 13px; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
 .dt-jump button:hover, .dt-jump button:focus-visible { border-color: var(--accent, #c8413a); background: var(--panel-hover, #2d2829); }
 .dt-jump button b { font-weight: 700; }
+
+/* The two amounts always fit, including in the narrow side column of the board. */
+.dt-budget { container-type: inline-size; font-variant-numeric: tabular-nums; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 14px; line-height: 1.4; }
+html.ui-native .dt-budget { border-radius: 12px; }
+.dt-budget summary { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; min-height: 44px; padding: 12px 14px; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
+.dt-budget summary::-webkit-details-marker { display: none; }
+.dt-budget summary strong { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; font-size: 15px; }
+.dt-budget summary strong::before { content: ''; width: 7px; height: 7px; flex-shrink: 0; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.dt-budget[open] summary strong::before { transform: rotate(45deg); }
+.dt-budget summary span { font-size: 13px; color: var(--muted); }
+.dt-budget summary b { display: block; font-size: 18px; color: var(--text); }
+.dt-budget summary .dt-short, .dt-budget summary .dt-short b { color: #ff9689; }
+html.ui-native.ui-light .dt-budget summary .dt-short, html.ui-native.ui-light .dt-budget summary .dt-short b { color: #992312; }
+.dt-budget .dt-breakdown { display: grid; gap: 10px; padding: 0 14px 14px; overflow-wrap: anywhere; }
+.dt-budget .dt-breakdown p, .dt-budget dl, .dt-budget dd { margin: 0; }
+.dt-budget dl { padding: 8px 0; border-block: 1px solid var(--border); }
+.dt-budget dl > div { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; padding: 3px 0; }
+.dt-budget dd { font-weight: 600; }
+.dt-budget .dt-breakdown p, .dt-trial label { color: var(--muted); font-size: 13px; }
+.dt-budget .dt-breakdown b { color: var(--text); }
+.dt-trial { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.dt-budget .dt-trial input[data-dt-cost] { display: block; width: 100%; min-height: 44px; margin-top: 4px; box-sizing: border-box; font-size: 16px; }
+.dt-budget .dt-links button { flex: 1 1 auto; scroll-margin-block: 100px; }
+.dt-trial label, .dt-trial output { min-width: 0; flex: 1 1 160px; }
+.dt-trial output { font-weight: 600; }
+@container (min-width: 530px) {
+  .dt-budget summary { grid-template-columns: 1.6fr 1fr 1fr; }
+  .dt-budget summary strong { grid-column: auto; }
+  .dt-budget summary span { text-align: right; }
+  .dt-budget dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .dt-budget dl > div { flex-direction: column; align-items: start; }
+  .dt-budget .dt-links button { flex-grow: 0; }
+  .dt-trial label { flex: 0 1 190px; }
+}
 @media screen and (min-width: 1024px) {
   html.ui-native.ui-board .sheet-extras .dt-jump { grid-column: 2; min-width: 0; }
 }
@@ -45,3 +80,6 @@ html.ui-native.ui-light .dt-pay-short, html.ui-native.ui-light .living-short { c
 
 /* Housing select spans the whole row so its option text is not clipped. */
 .lifestyle-tools .form-grid > .field:has([data-living-home]) { grid-column: 1 / -1; }
+@media (max-width: 600px) {
+  .lifestyle-tools .form-grid > .field:has([data-living-life], [data-living-period]) { grid-column: 1 / -1; }
+}
