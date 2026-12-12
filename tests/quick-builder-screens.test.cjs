@@ -32,6 +32,109 @@ test('every role is ready after a name, one roll and one confirmation', () => {
   }
 });
 
+test('a fresh Edgerunner selection survives a reload even before the player starts typing', () => {
+  const previous=window.WizardAutosave, calls=[];
+  try {
+    window.WizardAutosave={read:()=>null,rememberQuick:m=>calls.push(m)};
+    QuickBuilder.startNew(ctx('edgerunner'));
+    assert.deepEqual(calls,['edgerunner']);
+    QuickBuilder.startNew(ctx('streetrat',{isCurrent:()=>false}));
+    assert.deepEqual(calls,['edgerunner']);
+  } finally {if(previous)window.WizardAutosave=previous;else delete window.WizardAutosave}
+});
+
+test('an old Edgerunner draft without levels defaults to its saved role, not Solo', () => {
+  const data={role:'netrunner',name:'Old',rolls:Array(10).fill(3),step:4,confirmGear:true,confirmCyber:true};
+  const c=ctx('edgerunner',{readDraft:()=>({version:1,method:'edgerunner',data})});
+  act(c,'load');
+  assert.deepEqual(QuickBuilder.analyze(c).errors,[]);
+  assert.match(QuickBuilder.render(c), /quick-review-line/);
+  const sheet=QuickBuilder.toCharacter(c).character;
+  for(const skill of Archetypes.getTemplate('netrunner').streetratSkills)assert.equal(sheet.skills[skill.name],skill.level);
+});
+
+test('a selected role explains what the player can do in both languages', () => {
+  for (const role of ROLES) {
+    const c = quick(role.id);
+    for (const lang of ['en', 'ru']) {
+      const html = QuickBuilder.render({ ...c, lang });
+      assert.ok(html.includes(role.description[lang]), role.id);
+      assert.ok(html.includes(window.RoleTools.data.roles[role.id][lang==='en'?0:1]), role.id);
+    }
+  }
+});
+
+test('manual Edgerunner rolls preview only filled STATs and can be restored after an accidental roll', () => {
+  const c = ctx('edgerunner');
+  QuickBuilder.render(c);
+  ev(c, {'data-quick-roll':'0'}, '8');
+  const first = Archetypes.getTemplate('solo').statRows[7][0];
+  const before = QuickBuilder.render(c);
+  assert.match(before, new RegExp('INT<strong>' + first + '</strong>'));
+  assert.match(before, /REF<strong>—<\/strong>/);
+  assert.match(before, /1 \/ 10/);
+  assert.equal(QuickBuilder.analyze(c).hp, null);
+  act(c, 'roll');
+  assert.match(QuickBuilder.render(c), /data-quick-action="undo-roll"/);
+  assert.equal(act(c, 'undo-roll').focus, '[data-quick-action="roll"]');
+  assert.equal(QuickBuilder.render(c), before);
+  act(c, 'roll');
+  ev(c, { 'data-quick-role': '' }, 'netrunner');
+  assert.doesNotMatch(QuickBuilder.render(c), /data-quick-action="undo-roll"/);
+});
+
+test('the Edgerunner summary, the meter and validation agree after a bad skill edit', () => {
+  const c = quick('medtech', 'edgerunner'), skill = Archetypes.getTemplate('medtech').streetratSkills[0];
+  const attr = {'data-quick-skill':skill.name};
+  ev(c, attr, '1', 'input');
+  const expected = 86 - skill.level * skill.costMultiplier;
+  assert.equal(QuickBuilder.analyze(c).points, expected);
+  const step = act(c, 'next');
+  assert.equal(step.focus, '[data-quick-skill="' + skill.name + '"]');
+  const total = {}, meter = {};
+  const root = {querySelector:s=>({'[data-quick-summary-points]':total, '[data-quick-points]':meter})[s],querySelectorAll:()=>[]};
+  QuickBuilder.refresh(root, c);
+  assert.equal(String(total.textContent), String(expected));
+  assert.equal(String(meter.textContent), String(expected));
+  ev(c, attr, String(skill.level), 'input');
+  QuickBuilder.refresh(root, c);
+  assert.equal(String(total.textContent), '86');
+  assert.equal(act(c, 'next').focus, '[data-quick-progress] [aria-current="step"]');
+});
+
+test('the review gives the net Humanity and the filled-in language, and a repeated Create makes one sheet', () => {
+  let count = 0;
+  const c = quick('netrunner', 'streetrat', '<Nova>');
+  c.createCharacter = x => { count++; return x.id; };
+  ev(c, {'data-quick-field':'native'}, '<English>', 'input');
+  act(c, 'next');ev(c, {'data-quick-confirm':'confirmAll'}, '', 'change', true);act(c, 'next');
+  const a = QuickBuilder.analyze(c), html = QuickBuilder.render(c);
+  assert.match(html, /&lt;Nova&gt;/);
+  assert.match(html, /&lt;English&gt;/);
+  assert.doesNotMatch(html, /<English>|<Nova>/);
+  assert.ok(html.includes('−' + a.template.startingHumanityLoss));
+  assert.ok(html.includes('>' + a.humanity + '<'));
+  act(c, 'create');act(c, 'create');
+  assert.equal(count, 1);
+});
+
+test('continue draft describes the current three screens, including old five-step saves', () => {
+  const w = {};
+  vm.runInNewContext(fs.readFileSync(path.join(base,'wizard-autosave.js'),'utf8'), {window:w});
+  const A = w.WizardAutosave, store = new Map();
+  const o = {storage:{setItem:(k,v)=>store.set(k,v),getItem:k=>store.get(k)}};
+  for (const method of ['streetrat','edgerunner']) {
+    for (const [draft,step] of [[{step:0,layout:3},1],[{step:2,layout:3},3],[{step:2},1],[{step:3},2],[{step:4},3]]) {
+      A.write('scope',method,draft,o);
+      assert.match(A.offerHTML('scope','en',o), new RegExp('step ' + step + ' of 3'));
+      assert.match(A.offerHTML('scope','ru',o), new RegExp('шаг ' + step + ' из 3'));
+      A.clear('scope',method,o);
+    }
+  }
+  A.write('scope','complete',{step:3},o);
+  assert.match(A.offerHTML('scope','en',o), /step 4 of 4/);
+});
+
 test('the native language and specializations never block Next and the sheet gets them empty', () => {
   const c = quick('medtech'); // medtech names a specialization skill
   const t = Archetypes.getTemplate('medtech');
@@ -180,4 +283,34 @@ test('Complete Package: the native language is optional and the footer is sticky
   assert.match(css, /\.builder-nav\{position:sticky;bottom:0/); assert.match(css, /builder-title\{margin:6px 0;font-size:1\.25rem/);
   const js = fs.readFileSync(path.join(base, 'builder.js'), 'utf8');
   assert.doesNotMatch(js, /Enter your native language/);
+});
+
+test('compare roles before resetting a draft and keep entered identity when choosing a new role', () => {
+  const c = quick('solo', 'streetrat','Echo');
+  const select = () => act(c,'choose-role',{'data-quick-role-id':'netrunner'});
+  assert.equal((QuickBuilder.render(c).match(/data-quick-role-id=/g)||[]).length, ROLES.length);
+  const before = QuickBuilder.analyze(c).stats, previous = global.confirm;
+  try {
+    global.confirm = () => false; select();
+    assert.deepEqual(QuickBuilder.analyze(c).stats, before);
+    global.confirm = () => true;
+    assert.equal(select().focus, '[data-quick-role]');
+    assert.equal(QuickBuilder.analyze(c).template.role, 'netrunner');
+    assert.equal(QuickBuilder.analyze(c).stats, null);
+    assert.match(QuickBuilder.render(c), /value="Echo"/);
+  } finally {global.confirm=previous}
+});
+
+test('a refused autosave has a visible warning that clears after a successful write', () => {
+  const c=ctx('streetrat'), previous=window.WizardAutosave;
+  try {
+    window.WizardAutosave={note:()=>'Automatic draft',read:()=>null,write:()=>false};
+    QuickBuilder.render(c);
+    ev(c, {'data-quick-field':'name'}, 'Fable', 'input');
+    assert.match(QuickBuilder.render(c), /Autosave failed/);
+    window.WizardAutosave.write=()=>true;
+    ev(c, {'data-quick-field':'name'}, 'Fable 2', 'input');
+    assert.match(QuickBuilder.render(c), /Automatic draft/);
+    assert.doesNotMatch(QuickBuilder.render(c), /Autosave failed/);
+  } finally {if(previous)window.WizardAutosave=previous;else delete window.WizardAutosave}
 });

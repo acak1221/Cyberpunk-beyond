@@ -25,7 +25,13 @@ function focus(root,selector){
   let el=null;try{el=selector?root.querySelector(selector):null}catch{el=null}
   if(!el||el.disabled||el.closest?.('[hidden]'))el=root.querySelector('[data-wizard-errors]');
   if(!el)return false;
-  if(!isControl(el)&&!el.hasAttribute?.('tabindex'))el.setAttribute('tabindex','-1');
+  // A redraw replaces every <details> with a collapsed one. A control inside it
+  // cannot receive focus until the fold is open (manual d10s, invalid skills).
+  const disclosure=el.tagName==='SUMMARY';
+  for(let parent=el.parentElement;parent&&parent!==root;parent=parent.parentElement){
+   if(parent.tagName==='DETAILS'&&!(disclosure&&parent===el.parentElement))parent.open=true;
+  }
+  if(!disclosure&&!isControl(el)&&!el.hasAttribute?.('tabindex'))el.setAttribute('tabindex','-1');
   el.focus({preventScroll:true});el.scrollIntoView?.({block:'center'});return true;
  }catch{return false}
 }

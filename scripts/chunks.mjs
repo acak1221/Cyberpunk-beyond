@@ -26,7 +26,21 @@ export const CHUNKS = {
   // app.js, behind the screen test of their click handlers; the rest of those two screens (crafting, projects, medicine)
   // stays in the core file because the sheet and the calendar use it.
   workshop: { probe: 'RepairTools', views: ['repair', 'medical'], files: ['repair-tools.js', 'cyber-surgery.js'] },
-  // The calculators of the combat screen. CombatDock picks them by name for that screen only. vehicle-tools.js is not
-  // here on purpose: the vehicle panel of the sheet (garage.js) rolls collision damage through it.
-  'combat-calc': { probe: 'HazardTools', views: ['combat'], files: ['autofire-tools.js', 'area-tools.js', 'grapple-tools.js', 'hazard-tools.js'] },
+  // The tracker UI and the calculators it reaches by name. The sheet waits for the real screen with afterView().
+  // vehicle-tools.js is also used by garage.js, and martial-arts.js validates imports: both stay in the core.
+  'combat-calc': {
+    probe: 'CombatDock', views: ['combat'],
+    files: ['autofire-tools.js', 'area-tools.js', 'grapple-tools.js', 'hazard-tools.js',
+      'weapon-reference.js', 'cyberweapons.js', 'combat-dock.js'],
+  },
+  // Only the NET desk edits and generates architectures. The live projection into a room starts on that same desk.
+  // The validator (net-tools.js) and the runner's sheet and room modules stay available before opening the desk.
+  net: { probe: 'NetEditor', views: ['net'], files: ['net-generator.js', 'net-editor.js', 'net-link.js'] },
+  // The hub listens for deep links even outside this screen. Its optional tools are drawn only on the GM screen.
+  // Campaigns wait for that render before jumping to a specific tool.
+  // Keep the two table scripts in core: GMExtras.loadPrep() checks every saved result while the app starts.
+  gm: {
+    probe: 'NightMarket', views: ['gm'],
+    files: ['night-market.js', 'night-city.js', 'clock-file.js', 'npc-filter.js'],
+  },
 };

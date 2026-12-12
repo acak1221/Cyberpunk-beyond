@@ -21,6 +21,13 @@ test('index.html: app.js is the last script, error-guard.js the first, no script
   assert.ok(scripts.indexOf('crit-injuries.js') < scripts.indexOf('combat-tools.js') && scripts.indexOf('crit-injuries.js') < scripts.indexOf('effects.js'));
 });
 
+test('reduced motion exposes the shell to Tab immediately when the loading guard lifts', () => {
+  const rule = read('styles.css').match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\*\s*,[^{}]*\{([^}]*)\}/)?.[1];
+  assert.ok(rule, 'the global reduced motion rule is missing');
+  assert.match(rule, /transition:\s*none\s*!important/, 'a short nonzero duration still transitions visibility on every element');
+  assert.match(rule, /scroll-behavior:\s*auto\s*!important/);
+});
+
 test('fonts are local: no stylesheet or script comes from another host, and the fonts folder carries its licence', () => {
   const html = read('index.html');
   assert.doesNotMatch(html, /fonts\.googleapis|fonts\.gstatic/);

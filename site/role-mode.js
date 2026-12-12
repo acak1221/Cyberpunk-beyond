@@ -126,14 +126,18 @@ if(doc?.addEventListener)doc.addEventListener('click',e=>{
  const el=e.target?.closest?.('[data-role-set]');if(!el)return;
  const role=el.dataset?.roleSet,gone=!!el.closest?.('.role-chooser, .role-notice, .role-first-run');
  if(!set(role))return;
+ // Capture the origin before render detaches the button. WebKit may leave
+ // the focus on the body when a button was clicked instead of tabbed to.
+ const origin=el.closest?.('.more-sheet')?'.more-sheet':el.closest?.('#main-content')?'#main-content':'#app-sidebar';
  if(gone)closeFirstRun();
  global.App?.render?.();
  // The page is drawn again, so the focus goes back to the control that was used. The chooser and the notice are gone after
  // the choice: the focus goes to the content, so it is never dropped on the page and the reader keeps their place.
  // The switch also stands in the menu and on the settings page: the one that was used gets the focus back.
- const inPage=!!el.closest?.('#main-content'),inSheet=!!el.closest?.('.more-sheet'),scope=inPage?doc.querySelector('#main-content'):inSheet?doc.querySelector('.more-sheet'):doc.querySelector('#app-sidebar')||doc;
+ const scope=doc.querySelector(origin);
  const next=gone?doc.querySelector('#main-content'):(scope||doc).querySelector(`.role-switch [data-role-set="${role}"]`)||doc.querySelector(`.role-switch [data-role-set="${role}"]`);
- next?.focus?.({preventScroll:true});
+ // A longer menu can put the role switch below its own scrollable area.
+ next?.focus?.({preventScroll:origin!=='.more-sheet'});
 });
 
 if(doc?.addEventListener){

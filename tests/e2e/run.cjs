@@ -23,11 +23,26 @@ const campaign = { id: 'k1', name: 'Job', notes: '', round: 1, turnIndex: 0, ros
 async function main() {
   const playwright = optional('playwright');
   if (!playwright) { console.error('Playwright is not installed: npm install --no-save playwright && npx playwright install chromium'); process.exit(2); }
+  const engine = process.env.E2E_BROWSER || 'chromium';
+  if (!['chromium', 'firefox', 'webkit'].includes(engine)) throw new Error('E2E_BROWSER must be chromium, firefox or webkit');
+  // Compare the bundle against its own inputs, even when someone keeps editing during a long browser run.
+  const readSite = f => fs.readFileSync(path.join(ROOT, 'site', f), 'utf8');
+  const sourceCSS = [...readSite('index.html').matchAll(/<link rel="stylesheet" href="([^":?]+\.css)">/g)].map(m => readSite(m[1])).join('\n');
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'ncred-e2e-'));
+  const cleanup = [];
+  try {
+    await runChecks({ playwright, engine, sourceCSS, out, cleanup });
+  } finally {
+    for (const f of cleanup.reverse()) { try { await f(); } catch {} }
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+}
+
+async function runChecks({ playwright, engine, sourceCSS, out, cleanup }) {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build.mjs'), out], { stdio: 'pipe' });
   const port = await freePort(), BASE = `http://127.0.0.1:${port}/`;
   const server = spawn(process.execPath, [path.join(ROOT, 'scripts', 'serve.mjs'), out, '--port', String(port)], { stdio: 'ignore' });
-  const cleanup = [() => server.kill()];
+  cleanup.push(() => server.kill());
   let brokerUrl = null;
   // What the broker is given on the subtopic of a shown run: the bytes any member of the room could read off the wire.
   const runBytes = [];
@@ -43,7 +58,9 @@ async function main() {
   }
   if (!(await until(() => fetch(BASE).then(r => r.ok)))) throw new Error('the preview server did not start');
 
-  const browser = await playwright.chromium.launch();
+  const selected = (process.env.E2E_ONLY || '').split('|').map(s => s.trim()).filter(Boolean);
+  const matches = name => !selected.length || selected.some(part => name.includes(part));
+  const browser = await playwright[engine].launch();
   cleanup.push(() => browser.close());
   const results = [];
   const NOISE = /WebSocket|ERR_INTERNET_DISCONNECTED|ERR_CONNECTION|Failed to load resource|fonts\.g/;
@@ -55,7 +72,8 @@ async function main() {
       if (sessionStorage.getItem('seeded')) return;
       // The role is asked once in a dialog on the home page; the runs that are about something else have already answered it.
       if (askedRole) localStorage.setItem('nc-pref-role-asked', 'true');
-      if (state) localStorage.setItem('nightcity-red-v1', state);
+      // Another tab on this origin shares the existing archive, including edits the first tab just made.
+      if (state && localStorage.getItem('nightcity-red-v1') === null) localStorage.setItem('nightcity-red-v1', state);
       if (brokers) localStorage.setItem('nightcity-red-room-brokers', brokers);
       localStorage.setItem('nc-ui-style', style);
       localStorage.setItem('nc-ui-theme', mode);
@@ -69,15 +87,36 @@ async function main() {
     return { ctx, page };
   }
   async function check(name, fn) {
-    // E2E_ONLY=text runs only the checks whose name contains it (to repeat one check while working on it).
-    if (process.env.E2E_ONLY && !name.includes(process.env.E2E_ONLY)) return;
+    // E2E_ONLY=text|other runs the checks whose name contains either fragment.
+    if (!matches(name)) return;
     const problems = [], t0 = Date.now();
-    try { await fn(msg => problems.push(msg)); } catch (e) { problems.push('crashed: ' + (e && e.message || e).toString().split('\n')[0]); }
+    try { await fn(msg => problems.push(msg)); } catch (e) {
+      const where = e?.stack?.split('\n').find(line => /\bat .*tests[\\/]e2e/.test(line));
+      problems.push('crashed: ' + (e && e.message || e).toString().split('\n')[0] + (where ? ' ' + where.trim() : ''));
+    }
     results.push({ name, problems });
     console.log(`${problems.length ? 'FAIL' : 'ok  '} ${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
     for (const p of problems.slice(0, 12)) console.log('     - ' + p);
   }
-  const skip = (name, why) => { results.push({ name, problems: [], skipped: true }); console.log(`skip ${name}: ${why}`); };
+  const skip = (name, why) => { if (!matches(name)) return; results.push({ name, problems: [], skipped: true }); console.log(`skip ${name}: ${why}`); };
+
+  // Stop a private origin on every engine, including Playwright's Windows WebKit, where emulating
+  // offline mode blocks even synthetic service worker responses. Test the installed app under a subpath.
+  async function withInstalledApp(options, test) {
+    const { ctx, page } = await device(options);
+    const { base, stop } = await require('./parts/offline-origin.cjs')(out);
+    try {
+      await page.goto(base + '#/overview');
+      const active = await until(() => page.evaluate(() => navigator.serviceWorker?.getRegistration().then(r => !!r?.active && !!navigator.serviceWorker.controller)), 20000);
+      if (!active) throw new Error('the service worker did not take control');
+      await stop();
+      if (engine !== 'webkit' || process.platform !== 'win32') await ctx.setOffline(true);
+      await test(page, base);
+    } finally {
+      await stop();
+      await ctx.close();
+    }
+  }
 
   for (const lang of ['ru', 'en']) {
     await check(`every screen opens without errors (${lang})`, async fail => {
@@ -113,9 +152,11 @@ async function main() {
 
   await check('keyboard: skip link, named roll buttons, focus kept after a roll', async fail => {
     const { ctx, page } = await device();
-    await page.goto(BASE + '#/sheet/v1'); await wait(500);
+    await page.goto(BASE + '#/sheet/v1');
+    await page.waitForSelector('html:not(.nc-css) .sheet-layout');
     await page.evaluate(() => { try { localStorage.setItem('nightcity-red-sheet-tab-v1', 'skills'); } catch {} });
-    await page.reload(); await wait(500);
+    await page.reload();
+    await page.waitForSelector('html:not(.nc-css) .skip-link');
     await page.keyboard.press('Tab');
     if (!(await page.evaluate(() => document.activeElement?.classList.contains('skip-link')))) fail('the first Tab stop is not the skip link');
     await page.keyboard.press('Enter'); await wait(100);
@@ -262,22 +303,16 @@ async function main() {
     await small.ctx.close();
   });
 
-  await check('the installed app starts offline and keeps the data', async fail => {
-    const { ctx, page } = await device();
-    await page.goto(BASE + '#/overview');
-    const active = await until(() => page.evaluate(() => navigator.serviceWorker?.getRegistration().then(r => !!r?.active && !!navigator.serviceWorker.controller)), 20000);
-    if (!active) { fail('the service worker did not take control'); await ctx.close(); return; }
-    await ctx.setOffline(true);
+  await check('the installed app starts offline and keeps the data', fail => withInstalledApp({}, async (page, base) => {
     await page.reload().catch(e => fail('offline reload failed: ' + e.message.split('\n')[0]));
     if (!(await until(() => page.evaluate(() => !!document.querySelector('#app .content h1')), 8000, 100))) fail('nothing is drawn offline');
-    await page.goto(BASE + '#/sheet/v1').catch(() => {}); await wait(400);
+    await page.goto(base + '#/sheet/v1');
+    await page.waitForSelector('.sheet-layout', { timeout: 8000 });
     const name = await page.evaluate(() => window.App?.active?.()?.name).catch(() => null);
     if (name !== 'Vee') fail('the sheet is not available offline: ' + name);
-    await page.goto(BASE + 'catalog').catch(e => fail('offline deep link failed: ' + e.message.split('\n')[0])); await wait(500);
-    if (!(await page.evaluate(() => window.App?.getState().view === 'catalog').catch(() => false))) fail('a direct address does not open the screen offline');
-    await ctx.setOffline(false);
-    await ctx.close();
-  });
+    await page.goto(base + 'catalog').catch(e => fail('offline deep link failed: ' + e.message.split('\n')[0]));
+    if (!(await until(() => page.evaluate(() => window.App?.getState().view === 'catalog' && !!window.ShopCart), 8000, 100))) fail('a direct address does not open the screen offline');
+  }));
 
   await check('the «Досье» look: three columns on a wide screen, its own tabs, chips that filter «Действия»', async fail => {
     const wide = await device({ look: 'board', theme: 'light', width: 1440 });
@@ -2180,7 +2215,8 @@ async function main() {
     if ((await hist(page)).length !== h0 + 1) fail('Scanner did not roll while jacked out');
     if (((await run(page, 'nc1')).used || 0) !== 0) fail('Scanner spent a NET Action');
     // Jack In starts a turn; the total on the button is what is rolled (own modifier included).
-    await page.click('[data-nc-act="jack-in"]'); await wait(200);
+    // Keyboard activation puts focus on the button even on platforms that do not focus a button on pointer clicks.
+    await page.locator('[data-nc-act="jack-in"]').press('Enter'); await wait(200);
     if (!(await page.locator('[data-nc-act="jack-out"]').count()) || (await run(page, 'nc1')).jackedIn !== true) fail('Jack In did not set the flag');
     if (await page.evaluate(() => document.activeElement?.dataset?.ncAct) !== 'jack-out') fail('the focus was lost after Jack In');
     await setField(page, '[data-nc-mod]', 3); await wait(100);
@@ -2236,7 +2272,7 @@ async function main() {
     await small(page, 'console and card 390');
     // Jack Out: no dialog, does what it did, and «Отменить» brings the run back.
     const usedBeforeOut = (await run(page, 'nc1')).used || 0;
-    await page.click('[data-nc-act="jack-out"]'); await wait(300);
+    await page.locator('[data-nc-act="jack-out"]').press('Enter'); await wait(300);
     if (await page.evaluate(() => document.activeElement?.dataset?.ncAct) !== 'jack-in') fail('the focus was lost after Jack Out');
     const out = await run(page, 'nc1');
     // Jack Out is a NET Action too: the flag goes, the counter takes one more.
@@ -2299,13 +2335,16 @@ async function main() {
     const chips = await page.$$eval('[data-nx-strip] [data-nx-act="skip"]', els => els.map(e => e.dataset.nxKey + ':' + e.getAttribute('aria-checked')));
     if (chips.join() !== 'extra-program-worm:true,extra-program-speedy-gonzalvez:true') fail('the strip switches are not Worm and Speedy Gonzalvez, on: ' + chips.join());
     // Net speed: Interface 4 + 2, no NET Action.
+    const centerControl = selector => page.locator(selector).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await centerControl('[data-nx-act="speed-roll"]');
     await page.click('[data-nx-act="speed-roll"]'); await wait(250);
     if (!(await hist(page)).some(l => l === 'Speed (Interface 4 + Speedy Gonzalvez 2)')) fail('the speed roll is not in the history with its label: ' + JSON.stringify((await hist(page)).slice(0, 3)));
     if (((await ch(page, 'fx1')).extra.roleTools.netrunner.values.used || 0) !== 0) fail('the speed roll spent a NET Action');
     // A booster off for one roll: named in the label, spent by that roll.
-    await page.click('[data-nx-key="extra-program-worm"]'); await wait(150);
+    await page.locator('[data-nx-key="extra-program-worm"]').press('Space'); await wait(150);
     if (await page.getAttribute('[data-nx-key="extra-program-worm"]', 'aria-checked') !== 'false') fail('the Worm switch did not go off');
     if (await page.evaluate(() => document.activeElement?.dataset?.nxFocus) !== 'sk-extra-program-worm') fail('the focus was lost after a switch');
+    await centerControl('[data-netrun-roll="Backdoor"]');
     await page.click('[data-netrun-roll="Backdoor"]'); await wait(250);
     if (!(await hist(page)).some(l => /^Backdoor \(Interface 4; Worm (off|выкл\.)\)$/.test(l))) fail('the roll with Worm off is not labelled: ' + JSON.stringify((await hist(page)).slice(0, 3)));
     if (await page.getAttribute('[data-nx-key="extra-program-worm"]', 'aria-checked') !== 'true') fail('the switch was not spent by the roll');
@@ -2482,10 +2521,12 @@ async function main() {
     await ctx.close();
   });
 
-  await check('first launch: one welcome with two ways, a one-line tour banner, the role asked once in a dialog', async fail => {
+  await check('first launch: one welcome with two ways, a compact tour banner, the role asked once in a dialog', async fail => {
     const { ctx, page } = await device({ data: false, width: 390, asked: false });
     await page.goto(BASE); await page.waitForSelector('.home-hero'); await wait(300);
     if ((await page.locator('.home-path').count()) !== 2 || !(await page.locator('.ob-banner').count()) || (await page.locator('.role-chooser, .ob-intro').count())) fail('the first launch is not a hero with two paths and a banner');
+    const bannerButtons = await page.locator('.ob-banner button').evaluateAll(bs => bs.map(b => b.getBoundingClientRect().top));
+    if (bannerButtons.length !== 2 || Math.abs(bannerButtons[0] - bannerButtons[1]) > 2) fail('the two tour controls are on separate lines');
     await page.click('.ob-banner [data-ob="skip"]'); await wait(250);
     if (await page.locator('.ob-banner').count()) fail('the banner stays after Hide');
     if (await page.evaluate(() => document.activeElement === document.body)) fail('the focus fell to the page body after hiding the banner');
@@ -2612,9 +2653,19 @@ async function main() {
     const found = await page.evaluate(sel => window.axe.run(document.querySelector(sel) || document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa'] }, resultTypes: ['violations'] }).then(r => r.violations.filter(v => ['critical', 'serious'].includes(v.impact)).map(v => v.id + ' (' + v.nodes.length + '): ' + v.nodes[0].target.join(' ').slice(0, 70))), selector);
     for (const v of found) fail(where + ': ' + v);
   };
+  await require('./parts/beyond.cjs')({ check, device, BASE, axeAt });
+  await require('./parts/downtime-budget.cjs')({ check, device, BASE, until, character });
+  await require('./parts/palette.cjs')({ check, device, BASE, axeAt });
+  await require('./parts/quick-builder.cjs')({ check, device, BASE, axeAt });
+  await require('./parts/character-pins.cjs')({ check, device, BASE, until, character });
+  await require('./parts/quick-dice.cjs')({ check, device, BASE, wait, until, axeAt, brokerUrl });
+  await require('./parts/campaign-journal.cjs')({ check, device, BASE, axeAt });
+  await require('./parts/shell-access.cjs')({ check, device, BASE, axeAt });
+  await require('./parts/offline-recovery.cjs')({ check, device, out });
+  await require('./parts/archive-recovery.cjs')({ check, device, BASE, axeAt });
   await require('./parts/shell-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
   await require('./parts/ported-features.cjs')({ check, device, BASE, wait, until, fs, character, campaign, axeAt, brokerUrl });
-  await require('./parts/load-features.cjs')({ check, device, BASE, wait, until });
+  await require('./parts/load-features.cjs')({ check, device, BASE, wait, until, withInstalledApp, sourceCSS });
 
   const axePath = (() => { try { return require.resolve('axe-core/axe.min.js'); } catch { return null; } })();
   if (!axePath) skip('accessibility rules (axe)', 'axe-core is not installed');
@@ -2632,10 +2683,9 @@ async function main() {
     }
   });
 
-  for (const f of cleanup.reverse()) { try { await f(); } catch {} }
-  fs.rmSync(out, { recursive: true, force: true });
+  if (!results.length) throw new Error('No checks matched E2E_ONLY');
   const failed = results.filter(r => r.problems.length), skipped = results.filter(r => r.skipped);
   console.log(`\n${results.length - failed.length - skipped.length} passed, ${failed.length} failed, ${skipped.length} skipped`);
-  process.exit(failed.length ? 1 : 0);
+  process.exitCode = failed.length ? 1 : 0;
 }
-main().catch(e => { console.error(e); process.exit(1); });
+main().then(() => process.exit(process.exitCode || 0), e => { console.error(e); process.exit(1); });

@@ -2,10 +2,15 @@
 .char-tags-bar { margin: 0 0 16px; }
 .char-tags-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .char-tags-body > * { min-width: 0; }
+.char-tags-groups { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.char-tags-groups:empty, .char-tags-groups:empty + .char-tags-manager:not([open]), .char-tags-status:has(p:empty):has([hidden]) { display: none; }
+.char-tags-manager > summary::after { content: ""; width: 8px; height: 8px; margin-left: auto; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.char-tags-manager[open] > summary::after { transform: rotate(225deg); }
+html.ui-native:not(.ui-board) .char-tags-manager { border-radius: 12px; }
 .char-tags-body[hidden], .character-card[hidden], .char-tags-line[hidden] { display: none !important; }
 .char-tags-search { max-width: 460px; }
 .char-tags-bar .char-tags-search input[type="search"] { box-sizing: border-box; width: 100%; height: auto; min-height: 44px; }
-.char-tags-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.char-tags-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .char-tags-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 36px; padding: 6px 10px; color: var(--text); background: transparent; border: 1px solid var(--border, #444); border-radius: 18px; font: inherit; font-size: 13px; cursor: pointer; }
 /* A folder name can be forty characters of one word: in a chip it is cut with an ellipsis, the card shows it whole. */
 .char-tags-chip > span { min-width: 0; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -38,10 +43,12 @@ html.ui-native.ui-light .char-tags-chip:focus-visible, html.ui-native.ui-light .
 
 @media (max-width: 650px) {
   /* One row that scrolls under the finger; the page itself never scrolls sideways. */
-  .char-tags-chips { flex-wrap: nowrap; overflow-x: auto; margin: 0 -4px; padding: 2px 4px 6px; scrollbar-width: thin; }
+  .char-tags-groups { flex-wrap: nowrap; overflow-x: auto; padding: 3px 3px 5px; scrollbar-width: thin; }
+  .char-tags-chips { flex: none; flex-wrap: nowrap; }
   .char-tags-chip { flex: none; min-height: 44px; padding: 6px 12px; }
   .char-tags-chip > span { max-width: 18ch; }
   .char-tags-search { max-width: none; }
+  .char-tags-body { gap: 6px; }
   .char-tags-status .btn, html.ui-native.ui-board .char-tags-status .btn { min-height: 44px; }
   .char-tags-edit > summary.btn.text-button { min-height: 44px; align-items: center; }
   .char-tags-fields { padding-top: 4px; }

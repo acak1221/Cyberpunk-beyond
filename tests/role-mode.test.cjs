@@ -143,6 +143,25 @@ test('the board look keeps the 44 px target on the chooser and the notice button
  assert.match(source('board.css'),/html\.ui-native\.ui-board :is\(\.btn[^)]*\) \{\s*min-height: 40px/,'the rule being overridden is still there');
 });
 
+test('a redraw detaches the role button, but focus stays in the menu or settings that initiated it',()=>{
+ for(const origin of ['.more-sheet','#main-content']){
+  const {doc,win}=require('./dialog-dom.cjs').load(['role-mode.js']);
+  const original=doc.el('button'),replacement=doc.el('button'),selector='.role-switch [data-role-set="gm"]';
+  original.dataset.roleSet='gm';
+  original.closestMap={'[data-role-set]':original,[origin]:doc.el('div')};
+  doc.activeElement=doc.body;
+  doc.queries['#app-sidebar']=doc.el('div');
+  doc.queries['#app-sidebar'].queries[selector]=doc.el('button');
+  win.App={render(){
+   original.closestMap={};
+   doc.queries[origin]=doc.el('div');
+   doc.queries[origin].queries[selector]=replacement;
+  }};
+  doc.fire('click',{target:original});
+  assert.equal(doc.activeElement,replacement,origin);
+ }
+});
+
 test('clicking a role button saves it, redraws the page and puts the focus back',()=>{
  const h=load();
  h.click('player',true);

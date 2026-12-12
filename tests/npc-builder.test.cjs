@@ -125,6 +125,20 @@ test('every archetype at every level in both languages becomes a preset the libr
  assert.equal(B.draftOf({arch:'nobody'},'ru').name,'Телохранитель','an unknown archetype falls back to the first one');
 });
 
+test('a count change on blur keeps the Save button text node under the pointer',()=>{
+ const {B,state}=load(),root=ROOT(),writes=[];
+ const button={get textContent(){return writes.at(-1)},set textContent(label){writes.push(label)}};
+ root.querySelector=s=>s==='[data-nb-action="save"]'?button:null;
+ click(B,'open');click(B,'goto',{nbStep:'3'});
+ field(B,'count','3','input','ru',root);
+ assert.deepEqual(writes,['Сохранить и добавить в трекер: 3']);
+ field(B,'count','3','change','ru',root);
+ assert.equal(writes.length,1,'blur must not replace the label after pointerdown');
+ click(B,'save',{},'ru',root);
+ assert.equal(state.gmExtras.npcLibrary.length,1);
+ assert.equal(state.campaigns[0].roster.length,4);
+});
+
 test('saving adds one preset and numbered copies to the tracker; the caps are respected and old data works',()=>{
  const {B,state}=load();let n=0;const uid=()=>'u'+(++n);
  state.campaigns[0].roster.push({id:'r2',kind:'npc',name:'Телохранитель 2',ref:6,hp:35});

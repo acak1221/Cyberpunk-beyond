@@ -128,6 +128,39 @@ test('matches: words of the search across name, folder and tags; one folder; all
  for(const q of ['#долг','#ДОЛГ vee','##стрел','# долг','#шест'])assert.equal(C.matches(v,{query:q}),true,q);
  assert.equal(C.matches(v,{query:'#босс'}),false);assert.equal(C.matches(v,{query:'#'}),true,'a lone # asks for nothing');
 });
+test('search covers a role in either language and a long list of tags, and ё can be typed as е',()=>{
+  const ctx={window:{ROLES:[{id:'netrunner',name:{en:'Netrunner',ru:'Нетраннер'}}]}};
+  vm.runInNewContext(source,ctx);
+  const c={name:'Артём',role:'netrunner',extra:{folder:'Альфа',tags:['игрок']}};
+  for(const q of ['АРТЕМ Нетраннер','netrunner #игрок Альфа','артё НЕТРАН','Артем #игрок'])assert.equal(ctx.window.CharTags.matches(c,{query:q}),true,q);
+  assert.equal(ctx.window.CharTags.matches(c,{query:'Фиксер'}),false);
+  const large={name:'a'.repeat(200),role:'netrunner',extra:{folder:'b'.repeat(40),tags:Array.from({length:8},(_,i)=>String(i).repeat(24))}};
+  assert.equal(ctx.window.CharTags.matches(large,{query:'7777 нетраннер'}),true);
+});
+test('when a filter is still active, removing the other sheets cannot hide its clear button',()=>{
+  const h=load(),two=[who('x','A'),who('y','B')];
+  h.C.toolbar(two,'en','one');
+  h.C._test.typed({value:'B'});
+  const html=h.C.toolbar(two.slice(0,1),'en','one');
+  assert.doesNotMatch(html,/<section[^>]* hidden>/);
+  assert.match(html,/data-char-tags="reset">Reset filter/);
+});
+test('Enter opens only an unambiguous search result and never interrupts composition or selection',()=>{
+  const h=load(),list=[who('a','Robin'),who('b','Rook')];
+  h.C.toolbar(list,'en','one');
+  const [a,b]=list.map(c=>h.addCard(c));
+  const q=h.page.input;
+  q.matches=s=>s==='[data-char-tags="query"]';
+  let opened=0;
+  const lookup=b.el.querySelector;
+  b.el.querySelector=s=>s==='[data-action="open"]'?{click(){opened++}}:lookup(s);
+  const enter=(extra={})=>h.fire('keydown',{key:'Enter',target:q,...extra});
+  h.C._test.typed({value:'ro'});enter();assert.equal(opened,0);
+  h.C._test.typed({value:'rook'});assert.equal(a.el.hidden,true);
+  enter({isComposing:true});enter({repeat:true});assert.equal(opened,0);
+  h.window.CharList={isSelecting:()=>true};enter();assert.equal(opened,0);
+  h.window.CharList.isSelecting=()=>false;enter();assert.equal(opened,1);
+});
 test('toolbar: search, labelled chip groups, a status line and the folder list; nothing to filter, nothing shown',()=>{
  const h=load(),list=[who('a','A',{folder:'Банда',tags:['долг']}),who('b','B'),who('c','C',{folder:'банда'})];
  const html=h.C.toolbar(list,'ru','me');

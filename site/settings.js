@@ -11,6 +11,7 @@ const doc=global.document;
 const DAY=864e5;
 // Everything this app keeps in the browser starts with one of these. Cache names (nc-red-…) are not storage keys.
 const KEY_PATTERN=/^(nc-|nightcity-red)/;
+const ARCHIVE_KEY='nightcity-red-v1';
 const DATABASES=['nightcity-red-citymap','nc-room-identity'];
 const WARN_AT=0.8;           // the share of the room that raises the warning
 const FRESH_MS=DAY;          // a backup file counts as fresh for one day, if nothing changed since
@@ -29,7 +30,12 @@ const T={
   data:'Копии и память',backupNever:'Копия в файл ещё не делалась.',backupLast:(d,n)=>`Последняя копия: ${d}${n?` (${n} дн. назад)`:' (сегодня)'}.`,backupDue:'Пора сделать новую копию.',backupNone:'Пока нечего сохранять: персонажей и кампаний нет.',
   download:'Скачать копию',transfer:'Перенос и копии',remind:'Напоминать о копии',remindOpts:{7:'Каждые 7 дней',14:'Каждые 14 дней',30:'Каждые 30 дней',0:'Не напоминать'},
   storage:'Память браузера',storageWait:'Считаю…',storageNo:'Браузер не сообщает, сколько места занято.',
-  storageLine:(used,quota,pct)=>`Занято ${used} из ${quota} (${pct}).`,appData:b=>`Данные приложения: примерно ${b}.`,
+  storageBlocked:'Нет доступа к локальным данным. Скачайте копию перед закрытием вкладки и проверьте разрешения браузера.',
+  archiveSize:'Основной архив',copySize:n=>`Отложенные копии (${n})`,otherSize:'Настройки и другие данные',openCopies:'Посмотреть отложенные копии',
+  backupChanges:n=>`Изменений после копии — ${n}.`,readOnly:'Стереть данные можно только во вкладке, где доступно редактирование.',
+  confirmAgain:'Пока вы подтверждали стирание, данные изменились. Проверьте резервную копию ещё раз.',
+  eraseFailed:'Не удалось подтвердить удаление основного архива. Отложенные копии и настройки сохранены. Проверьте разрешения браузера.',
+  storageLine:(used,quota,pct)=>`По оценке браузера сайт занимает ${used} из ${quota} (${pct}).`,appData:b=>`Локальные данные приложения занимают около ${b}. Для них действует отдельный лимит.`,
   storageWarn:'Места почти не осталось. Скачайте копию и освободите место, иначе новые записи могут не сохраниться.',
   persistYes:'Браузер обещает не удалять данные сам.',persistNo:'Браузер может удалить данные, если на устройстве не хватит места.',persistAsk:'Попросить браузер хранить данные',persistGot:'Готово: браузер будет хранить данные.',persistDenied:'Браузер не согласился. Делайте копии почаще.',
   about:'О приложении',version:'Версия',build:'сборка',news:'Что нового',intro:'Показать знакомство снова',
@@ -50,7 +56,12 @@ const T={
   data:'Backups and storage',backupNever:'No backup file has been made yet.',backupLast:(d,n)=>`Last backup: ${d}${n?` (${n} ${n===1?'day':'days'} ago)`:' (today)'}.`,backupDue:'Time for a fresh backup.',backupNone:'Nothing to save yet: there are no characters or campaigns.',
   download:'Download backup',transfer:'Transfer and backups',remind:'Remind me to back up',remindOpts:{7:'Every 7 days',14:'Every 14 days',30:'Every 30 days',0:'Do not remind'},
   storage:'Browser storage',storageWait:'Counting…',storageNo:'The browser does not say how much room is used.',
-  storageLine:(used,quota,pct)=>`Used ${used} of ${quota} (${pct}).`,appData:b=>`App data: about ${b}.`,
+  storageBlocked:'The app cannot read local storage. Download a backup before closing this tab and check your browser permissions.',
+  archiveSize:'Main archive',copySize:n=>`Set-aside copies (${n})`,otherSize:'Settings and other data',openCopies:'View set-aside copies',
+  backupChanges:n=>`Changes since the last backup — ${n}.`,readOnly:'Only a tab with editing access can erase data.',
+  confirmAgain:'Data changed during confirmation. Please check your backup again.',
+  eraseFailed:'Could not verify that the main archive was erased. Set-aside copies and settings were kept. Check your browser permissions.',
+  storageLine:(used,quota,pct)=>`Browser estimate for the site. Used ${used} of ${quota} (${pct}).`,appData:b=>`App data: about ${b}. Local saves have a separate limit.`,
   storageWarn:'Almost no room is left. Download a backup and free some space, or new changes may not be saved.',
   persistYes:'The browser promises not to delete the data on its own.',persistNo:'The browser may delete the data when the device runs low on space.',persistAsk:'Ask the browser to keep the data',persistGot:'Done: the browser will keep the data.',persistDenied:'The browser did not agree. Back up more often.',
   about:'About',version:'Version',build:'build',news:'What’s new',intro:'Show the introduction again',
@@ -71,15 +82,23 @@ function appKeys(storage){
  return out;
 }
 // Two bytes per character is how browsers count localStorage; it is an estimate for the player, not an exact figure.
-function appBytes(storage){
- let n=0;
- for(const k of appKeys(storage)){try{n+=(k.length+String(storage.getItem(k)??'').length)*2}catch{}}
- return n;
+function storageDetail(storage){
+ const size={archive:0,aside:0,copies:0,other:0};
+ for(const k of appKeys(storage)){
+  const value=storage.getItem(k);if(value==null)continue;
+  const bytes=(k.length+String(value).length)*2;
+  if(k===ARCHIVE_KEY)size.archive+=bytes;
+  else if(/^nightcity-red-v1:(?:recovery(?::|$)|before-restore:|other-tab:)/.test(k)){size.aside+=bytes;size.copies++}
+  else size.other+=bytes;
+ }
+ return size;
 }
+const totalBytes=size=>size.archive+size.aside+size.other;
+function appBytes(storage){try{return totalBytes(storageDetail(storage))}catch{return 0}}
 function formatBytes(n,lang){
  const ru=L(lang)==='ru',v=Math.max(0,Number(n)||0),u=ru?['Б','КБ','МБ','ГБ','ТБ']:['B','KB','MB','GB','TB'];
  let i=0,x=v;while(x>=1024&&i<u.length-1){x/=1024;i++}
- const s=i===0?String(Math.round(x)):(x>=100?x.toFixed(0):x>=10?x.toFixed(1):x.toFixed(2)).replace(/\.?0+$/,'');
+ const s=i===0||x>=100?String(Math.round(x)):x.toFixed(x>=10?1:2).replace(/\.?0+$/,'');
  return (ru?s.replace('.',','):s)+' '+u[i];
 }
 function percent(usage,quota,lang){
@@ -96,15 +115,26 @@ function eraseGate({at,changes=0,now=Date.now(),tick=false}={}){
 const confirmWord=lang=>WORDS[L(lang)];
 function confirmOk(typed){const s=String(typed??'').trim().toLocaleUpperCase();return s===WORDS.ru||s===WORDS.en}
 // Removes only what this app stored. Cache names, other sites and the backup files the player downloaded are not touched.
-function erase({storage=global.localStorage,indexedDB=global.indexedDB,session=global.sessionStorage}={}){
+function erase({storage=global.localStorage,indexedDB=global.indexedDB,session=global.sessionStorage,expected}={}){
  const keys=appKeys(storage);let removed=0;
- for(const k of keys){try{storage.removeItem(k);removed++}catch{}}
+ // Storage enumeration has no guaranteed order. Keep every recovery copy until the main key is verifiably gone.
+ const failed={ok:false,removed:0,keys,sessionRemoved:0,databases:[]};
+ try{
+  const current=storage.getItem(ARCHIVE_KEY);
+  if(current===undefined||(expected!==undefined&&current!==expected))return failed;
+  if(current!==null){
+   storage.removeItem(ARCHIVE_KEY);
+   if(storage.getItem(ARCHIVE_KEY)!==null)return failed;
+   removed++;
+  }
+ }catch{return failed}
+ for(const k of keys){if(k===ARCHIVE_KEY)continue;try{storage.removeItem(k);removed++}catch{}}
  // Unsaved drafts (campaign notes, roll tables, the room's sent marker) live in the tab's session storage and survive a reload.
  let sessionRemoved=0;
  if(session)for(const k of appKeys(session)){try{session.removeItem(k);sessionRemoved++}catch{}}
  const dbs=[];
  for(const name of DATABASES){try{if(indexedDB?.deleteDatabase){indexedDB.deleteDatabase(name);dbs.push(name)}}catch{}}
- return {removed,keys,sessionRemoved,databases:dbs};
+ return {ok:true,removed,keys,sessionRemoved,databases:dbs};
 }
 // After the erase the page is still alive until it reloads, and the store writes its last snapshot when the page is hidden.
 // From here on this app's keys are not written any more, so the erased archive cannot come back.
@@ -120,6 +150,10 @@ function freezeWrites(proto=global.Storage?.prototype){
  return frozen;
 }
 const isFrozen=()=>frozen;
+function resumeWrites(){
+ frozen=false;
+ if(origSetItem)try{global.Storage.prototype.setItem=origSetItem;origSetItem=null}catch{}
+}
 function backupInfo(){
  try{
   const s=global.Transfer?.status?.();if(!s)return null;
@@ -130,6 +164,9 @@ function backupInfo(){
 /* ---------- View ---------- */
 // Memory of the page between redraws: the erase panel, the tick and what was typed.
 const ui={erase:false,tick:false,typed:'',busy:false};
+// null means the key did not exist when the user opened the panel. undefined means no trusted reading.
+let eraseOriginal,eraseError='';
+function readArchive(){try{return global.localStorage.getItem(ARCHIVE_KEY)}catch{return undefined}}
 const seg=(label,items)=>`<div class="set-seg" role="group" aria-label="${esc(label)}">${items.join('')}</div>`;
 const row=(id,title,help,control)=>`<div class="set-row"><div class="set-text"><strong id="${id}">${esc(title)}</strong>${help?`<span class="set-hint">${esc(help)}</span>`:''}</div><div class="set-control">${control}</div></div>`;
 const card=(id,title,body,cls='')=>`<section class="card set-card ${cls}" aria-labelledby="${id}"><h2 id="${id}" class="set-title">${esc(title)}</h2>${body}</section>`;
@@ -167,7 +204,7 @@ function backupLine(lang,b){
  if(!b)return '';
  if(!b.hasData&&b.at===null)return t(lang,'backupNone');
  if(b.at===null)return t(lang,'backupNever')+(b.due?' '+t(lang,'backupDue'):'');
- return t(lang,'backupLast')(dateText(b.at,lang),b.days||0)+(b.due?' '+t(lang,'backupDue'):'');
+ return t(lang,'backupLast')(dateText(b.at,lang),b.days||0)+(b.changes>0?' '+t(lang,'backupChanges')(b.changes):'')+(b.due?' '+t(lang,'backupDue'):'');
 }
 function dataBody(lang){
  const b=backupInfo(),days=[7,14,30,0],cur=Number.isFinite(b?.remindDays)?b.remindDays:14;
@@ -180,8 +217,19 @@ function aboutBody(lang){
  const v=global.WhatsNew?.APP_VERSION||'2.0',b=doc?.documentElement?.dataset?.build||'';
  return `<p class="set-line" data-set-version>${esc(t(lang,'version'))} ${esc(v)}${b?` · ${esc(t(lang,'build'))} ${esc(b)}`:''}</p><div class="set-actions">${global.WhatsNew?`<button type="button" class="btn ghost" data-action="navigate" data-view="news">${esc(t(lang,'news'))}</button>`:''}${global.Onboarding?.showAgain?`<button type="button" class="btn ghost" data-set="intro">${esc(t(lang,'intro'))}</button>`:''}</div>`;
 }
+const ownsArchive=()=>global.App?.archive?.canEdit?.()!==false;
+function eraseIssue(){
+ if(!ownsArchive())return 'readOnly';
+ if(!ui.erase)return '';
+ const current=readArchive();
+ if(current===undefined)return 'storageBlocked';
+ return current===eraseOriginal?'':'confirmAgain';
+}
 function dangerBody(lang){
- const help=`<p class="set-hint">${esc(t(lang,'dangerHelp'))}</p>`;
+ const issue=eraseIssue();
+ if(ui.erase&&issue)closeErase(issue);
+ if(issue==='readOnly')return `<p class="set-hint">${esc(t(lang,'readOnly'))}</p>`;
+ const help=`<p class="set-hint">${esc(t(lang,'dangerHelp'))}</p>`+(eraseError?`<p class="set-warn" role="alert">${esc(t(lang,eraseError))}</p>`:'');
  if(!ui.erase)return help+`<div class="set-actions"><button type="button" class="btn danger" data-set="erase-open">${esc(t(lang,'eraseOpen'))}</button></div>`;
  const b=backupInfo(),g=eraseGate({at:b?.at,changes:b?.changes,tick:ui.tick}),w=confirmWord(lang);
  const fresh=eraseGate({at:b?.at,changes:b?.changes}).fresh;
@@ -227,24 +275,39 @@ function render(lang){
 }
 
 /* ---------- Storage figures ---------- */
-async function storageText(lang,nav=global.navigator,storage=global.localStorage){
- const app=appBytes(storage);let out={level:'ok',text:'',persist:null};
+async function storageText(lang,nav=global.navigator,storage){
+ let detail;
+ try{
+  if(storage===undefined)storage=global.localStorage;
+  if(!storage||!Number.isSafeInteger(storage.length))throw Error('storage');
+  detail=storageDetail(storage);
+ }catch{return {level:'blocked',text:t(lang,'storageBlocked'),persist:null}}
+ const app=totalBytes(detail),out={level:'ok',text:'',persist:null,detail};
  let est=null;
  try{est=await nav?.storage?.estimate?.()}catch{}
- if(!est||!Number.isFinite(est.quota)||!Number.isFinite(est.usage))return {level:'ok',text:t(lang,'storageNo')+' '+t(lang,'appData')(formatBytes(app,lang)),persist:null};
- out.level=storageLevel(est.usage,est.quota);
- out.text=t(lang,'storageLine')(formatBytes(est.usage,lang),formatBytes(est.quota,lang),percent(est.usage,est.quota,lang))+' '+t(lang,'appData')(formatBytes(app,lang));
+ if(!est||!Number.isFinite(est.quota)||est.quota<=0||!Number.isFinite(est.usage)||est.usage<0)out.text=t(lang,'storageNo');
+ else{
+  out.level=storageLevel(est.usage,est.quota);
+  out.text=t(lang,'storageLine')(formatBytes(est.usage,lang),formatBytes(est.quota,lang),percent(est.usage,est.quota,lang));
+ }
+ out.text+=' '+t(lang,'appData')(formatBytes(app,lang));
  try{if(typeof nav?.storage?.persisted==='function')out.persist=!!(await nav.storage.persisted())}catch{}
  return out;
+}
+function sizeRows(lang,d){
+ if(!d||!d.archive&&!d.copies)return '';
+ const line=(title,size)=>`<div><dt>${esc(title)}</dt><dd>${esc(formatBytes(size,lang))}</dd></div>`;
+ const link=d.copies?`<div class="set-actions"><button type="button" class="btn ghost" data-set="copies">${esc(t(lang,'openCopies'))} →</button></div>`:'';
+ return `<dl class="set-storage-sizes">${line(t(lang,'archiveSize'),d.archive)}${line(t(lang,'copySize')(d.copies),d.aside)}${line(t(lang,'otherSize'),d.other)}</dl>`+link;
 }
 async function fillStorage(lang){
  const el=doc?.querySelector?.('[data-set-storage]');if(!el)return;
  const r=await storageText(lang);
- const now=doc.querySelector('[data-set-storage]');if(!now)return; // the page was left meanwhile
- now.textContent=r.text;now.classList.toggle('set-warn',r.level==='warn');
+ const now=doc.querySelector('[data-set-storage]');if(now!==el)return; // the page was left or redrawn meanwhile
+ now.textContent=r.text;now.classList.toggle('set-warn',r.level!=='ok');
  let extra=now.parentElement?.querySelector?.('[data-set-storage-extra]');
  if(!extra){extra=doc.createElement('div');extra.setAttribute('data-set-storage-extra','');now.after(extra)}
- let html='';
+ let html=sizeRows(lang,r.detail);
  if(r.level==='warn')html+=`<p class="set-warn" role="alert">${esc(t(lang,'storageWarn'))}</p>`;
  if(r.persist===true)html+=`<p class="set-hint" tabindex="-1" data-set-persist-line>${esc(t(lang,'persistYes'))}</p>`;
  else if(r.persist===false)html+=`<p class="set-hint">${esc(t(lang,'persistNo'))}</p><div class="set-actions"><button type="button" class="btn ghost" data-set="persist">${esc(t(lang,'persistAsk'))}</button></div>`;
@@ -268,17 +331,37 @@ function syncGo(){
  go.disabled=!(g.allowed&&confirmOk(ui.typed));
 }
 const wait=ms=>new Promise(r=>global.setTimeout(r,ms));
+// A second confirmation never inherits the first one's pending timer.
+let eraseTicket=0;
+function closeErase(issue=''){
+ eraseTicket++;eraseOriginal=undefined;eraseError=issue==='readOnly'?'':issue;
+ ui.erase=false;ui.tick=false;ui.typed='';ui.busy=false;
+}
+function stopErase(issue){closeErase(issue);redraw('[data-set="erase-open"]');return false}
 async function runErase(){
- if(ui.busy)return false;
+ if(ui.busy||!ui.erase)return false;
+ const issue=eraseIssue();if(issue)return stopErase(issue);
  const lang=pageLang(),b=backupInfo(),g=eraseGate({at:b?.at,changes:b?.changes,tick:ui.tick});
  if(!g.allowed){say(t(lang,'refuse'));return false}
  if(!confirmOk(ui.typed))return false;
+ const startedHere=onPage();
+ const ticket=++eraseTicket;
  ui.busy=true;say(t(lang,'erasing'));
  // A save that is still waiting in the store is written first, so it cannot come back after the erase.
  await wait(450);
+ if(ticket!==eraseTicket)return false;
+ if(startedHere&&!onPage()){closeErase();return false}
+ const changed=eraseIssue();if(changed)return stopErase(changed);
+ const check=backupInfo();
+ if(!confirmOk(ui.typed)||!eraseGate({at:check?.at,changes:check?.changes,tick:ui.tick}).allowed){
+  ui.busy=false;ui.tick=false;ui.typed='';
+  redraw('#set-erase-title');say(t(lang,'confirmAgain'));return false;
+ }
  freezeWrites();
- erase({});
- ui.erase=false;ui.tick=false;ui.typed='';ui.busy=false;
+ let result;
+ try{result=erase({expected:eraseOriginal})}catch{}
+ if(!result?.ok){resumeWrites();return stopErase('eraseFailed')}
+ closeErase();
  say(t(lang,'erased'));
  try{global.location.replace(global.location.pathname+global.location.search)}catch{}
  return true;
@@ -291,8 +374,17 @@ doc?.addEventListener?.('click',async e=>{
   return;
  }
  const what=el.dataset.set;
- if(what==='erase-open'){ui.erase=true;ui.tick=false;ui.typed='';redraw('#set-erase-title')}
- else if(what==='erase-cancel'){ui.erase=false;ui.tick=false;ui.typed='';redraw('[data-set="erase-open"]')}
+ if(what==='erase-open'&&ownsArchive()){
+  closeErase();eraseOriginal=readArchive();
+  if(eraseOriginal===undefined)return stopErase('storageBlocked');
+  ui.erase=true;redraw('#set-erase-title');
+ }
+ else if(what==='erase-cancel'){closeErase();redraw('[data-set="erase-open"]')}
+ else if(what==='copies'){
+  global.App?.navigate?.('characters');
+  const panel=doc?.querySelector?.('#set-aside');
+  if(panel){panel.setAttribute('tabindex','-1');panel.focus({preventScroll:true});panel.scrollIntoView({block:'start'})}
+ }
  else if(what==='erase-go')runErase();
  else if(what==='intro'){global.Onboarding?.showAgain?.()}
  else if(what==='persist'){
@@ -317,16 +409,21 @@ doc?.addEventListener?.('input',e=>{
 });
 // Escape cancels the second step of the erase, like any other dialog, and the focus goes back to the button that opened it.
 doc?.addEventListener?.('keydown',e=>{
- if(e.key!=='Escape'||e.defaultPrevented||!ui.erase||ui.busy||!onPage())return;
- e.preventDefault?.();ui.erase=false;ui.tick=false;ui.typed='';redraw('[data-set="erase-open"]');
+ if(e.key!=='Escape'||e.defaultPrevented||!ui.erase||!onPage())return;
+ e.preventDefault?.();closeErase();redraw('[data-set="erase-open"]');
 });
 // Leaving the page closes the erase panel for the next visit.
-const closeErase=()=>{if(!ui.busy){ui.erase=false;ui.tick=false;ui.typed=''}};
 doc?.addEventListener?.('click',e=>{const n=e.target?.closest?.('[data-action="navigate"]');if(n&&n.dataset?.view!=='settings')closeErase()},true);
 const leaving=()=>{if(!String(global.location?.hash||'').startsWith('#/settings'))closeErase()};
 // The install offer can arrive after the page was drawn: the install row follows it.
 for(const ev of ['beforeinstallprompt','appinstalled'])global.addEventListener?.(ev,()=>global.setTimeout?.(()=>{if(onPage()&&!ui.busy&&!ui.erase)redraw()},300));
 global.addEventListener?.('hashchange',leaving);global.addEventListener?.('popstate',leaving);
+// Two storage events can arrive together after another tab changed the archive and then restored it.
+global.addEventListener?.('storage',e=>{
+ if(!ui.erase||(e.key!==ARCHIVE_KEY&&e.key!==null))return;
+ try{if(e.storageArea&&e.storageArea!==global.localStorage)return}catch{return stopErase('storageBlocked')}
+ stopErase('confirmAgain');
+});
 
 global.Settings={T,t,render,freezeWrites,isFrozen,appKeys,appBytes,formatBytes,percent,storageLevel,storageText,eraseGate,confirmWord,confirmOk,erase,
  KEY_PATTERN,DATABASES,WARN_AT,FRESH_MS,WORDS,_test:{ui,runErase,fillStorage,backupLine,closeErase,shakeUsable,motion}};

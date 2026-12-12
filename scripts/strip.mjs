@@ -143,3 +143,30 @@ export function stripJs(code) {
   }
   return parts.join('') + '\n';
 }
+
+// CSS is kept in cascade order. Strip presentation whitespace only at unambiguous boundaries:
+// a space before :hover can be a descendant selector and the signs of calc() need their spaces.
+// Quoted literals, escapes (including the optional blank after a hexadecimal escape) and URLs are opaque.
+export function stripCss(source) {
+  const css = String(source);
+  const token = /"(?:\\(?:\r\n|[\s\S])|[^"\\])*"|'(?:\\(?:\r\n|[\s\S])|[^'\\])*'|url\((?:\\[\s\S]|[^'"\\)])*\)|\\(?:[\da-f]{1,6}(?:\r\n|[ \t\r\n\f])?|[\s\S])|\/\*[\s\S]*?(?:\*\/|$)|[ \t\n\r\f]+|[^"'u\\/\s;,{}]+|[\s\S]/gi;
+  let out = '', space = '', previous = '';
+  for (const m of css.matchAll(token)) {
+    let part = m[0];
+    if (/^[ \t\n\r\f]/.test(part)) { if (!space) space = part; continue; }
+    if (part.startsWith('/*')) {
+      if (!part.endsWith('*/')) throw new Error('Unclosed CSS comment');
+      if (!part.startsWith('/*!')) {
+        // Removing a comment between two adjacent tokens would sometimes join them into one token.
+        const next = css[m.index + part.length];
+        if (!previous || space || !next || /[ \t\n\r\f;,{}]/.test(next) || /^[;,{}]$/.test(previous)) continue;
+        part = '/**/';
+      }
+    }
+    if (space && previous && (previous.endsWith(':') || (!/^[;{}]$/.test(previous) && !/^[;{}]$/.test(part)))) out += space;
+    out += part;
+    previous = part;
+    space = '';
+  }
+  return out + '\n';
+}

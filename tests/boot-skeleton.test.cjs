@@ -62,12 +62,17 @@ test('the built page starts the stylesheet as a preload and drops the guard when
   assert.ok(link,'the stylesheet is a preload');
   // run the handlers the way a browser does: this is the link element
   const classes=new Set(['nc-css']),el={rel:'preload',onload:null};
-  const doc={documentElement:{classList:{remove:c=>classes.delete(c)}}};
+  let removed=0;
+  const doc={documentElement:{classList:{remove:c=>classes.delete(c)}},querySelector:s=>{
+   assert.equal(s,'body > .nc-skel','only a detached skeleton may be removed');
+   return {remove:()=>removed++};
+  }};
   new Function('document',link[2]).call(el,doc);
   assert.equal(el.rel,'stylesheet','the preload turns into the stylesheet');
   assert.ok(classes.has('nc-css'),'the guard stays until the stylesheet itself has loaded');
   el.onload();assert.ok(!classes.has('nc-css'),'and goes when it has');
   classes.add('nc-css');new Function('document',link[3])(doc);assert.ok(!classes.has('nc-css'),'an error also lifts the guard');
+  assert.equal(removed,2,'a delayed stylesheet and an error both clear the temporary loading screen');
   assert.match(built,/<script src="nc-red\.js\?v=[0-9a-f]{12}" defer><\/script><\/body>/);
  }finally{fs.rmSync(out,{recursive:true,force:true})}
 });

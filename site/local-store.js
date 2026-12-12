@@ -27,14 +27,16 @@ function create(options){
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  let started=false,pending=null,timer=null,lastWritten=null,failed=false,issue=options.initialIssue||null,paused=false,persistence='unknown';
  // follower: another tab holds the write lock, so this one only shows the data. notice: the last edit another tab made this tab lose.
- let follower=false,leader=false,queued=false,notice=null,pushedOut=false;
+ let follower=false,leader=false,queued=false,notice=null;
+ // Conflict copies that do not fit on disk stay downloadable independently until explicitly discarded.
+ const memoryCopies=new Map();
+ let nextEdit=0;
  // erased: the archive was removed (by «Стереть данные» here or in another tab). From then on this tab writes nothing, so the
- // erased data cannot come back; only a reload leaves this state. hadArchive: the archive key existed when this tab started.
- let erased=false,hadArchive=false;
- const archiveGone=()=>{try{return (hadArchive||lastWritten!==null)&&global.localStorage.getItem(KEY)===null}catch{return false}};
+ // erased data cannot come back; only a reload leaves this state. lastWritten also holds the initial archive until the first edit.
+ let erased=false;
  function markErased(){
   if(erased)return;
-  erased=true;drop('erased');unsaved=null;failed=false;notice=null;
+  erased=true;drop('erased');unsaved=null;failed=false;notice=null;memoryCopies.clear();
   paint();refocus();
  }
  // The last snapshot the browser had no room for. It is written again by the next flush (also when the page is hidden or closed),
@@ -43,24 +45,39 @@ function create(options){
  const kind=()=>issue?.kind||'unreadable';
 
  function notifyFailure(){try{options.onFailure?.()}catch{}}
- function write(snapshot){
-  if(erased||archiveGone()){markErased();return {ok:false,reason:'erased'}}
+ function write(snapshot,quiet=false){
   let raw;
-  try{raw=JSON.stringify(snapshot)}catch{failed=true;notifyFailure();paint();return {ok:false,reason:'serialize'}}
-  try{global.localStorage.setItem(KEY,raw);lastWritten=raw;failed=false;unsaved=null;paint();try{global.Transfer?.noteChange?.(snapshot)}catch{}return {ok:true}}
-  catch{failed=true;unsaved=snapshot;notifyFailure();paint();return {ok:false,reason:'storage'}}
- }
- // A quiet second try: no failure notice, the first failure already showed one.
- function retry(){
-  if(!unsaved||paused)return {ok:true};
-  if(erased||archiveGone()){markErased();return {ok:false,reason:'erased'}}
-  try{const raw=JSON.stringify(unsaved);global.localStorage.setItem(KEY,raw);lastWritten=raw;failed=false;unsaved=null;paint();return {ok:true}}
-  catch{return {ok:false,reason:'storage'}}
+  try{raw=JSON.stringify(snapshot)}catch{failed=true;if(!quiet)notifyFailure();paint();return {ok:false,reason:'serialize'}}
+  try{global.localStorage.setItem(KEY,raw)}
+  catch{failed=true;unsaved=snapshot;if(!quiet)notifyFailure();paint();return {ok:false,reason:'storage'}}
+  lastWritten=raw;failed=false;unsaved=null;
+  // A successful retry changes the archive just as a first write does. It must count towards the next backup.
+  try{global.Transfer?.noteChange?.(snapshot)}catch{}
+  paint();
+  return {ok:true};
  }
  function forget(){if(!unsaved)return;unsaved=null;failed=false;paint()}
+ function retainDraft(reason){
+  if(pending)unsaved=pending.snapshot;
+  failed=true;drop(reason);paint();
+  return {ok:false,reason};
+ }
  function flush(){
   if(timer){clearTimeout(timer);timer=null}
-  if(!pending)return retry();
+  if(!pending&&!unsaved)return {ok:true};
+  if(erased||paused||follower)return {ok:false,reason:erased?'erased':paused?'paused':'follower'};
+  // A storage event may arrive after pagehide or the save timer. Compare the actual bytes before every write,
+  // even the first edit in a tab. A failed read must never be mistaken for an empty browser.
+  let current;
+  try{current=global.localStorage.getItem(KEY)}catch{return retainDraft('unavailable')}
+  if(current!==lastWritten){
+   if(current===null){markErased();return {ok:false,reason:'erased'}}
+   if(takeExternal(current))return {ok:false,reason:paused?'paused':'replaced'};
+   // Leave an unrecognized replacement on disk. Offer both files and never retry over it automatically.
+   paused=true;issue={kind:'replacement',raw:current};
+   const result=retainDraft('paused');refocus();return result;
+  }
+  if(!pending)return write(unsaved,true);
   const job=pending;pending=null;
   const result=write(job.snapshot);
   for(const resolve of job.waiters)resolve(result);
@@ -127,16 +144,20 @@ function create(options){
   catch{try{global.localStorage.removeItem(probe)}catch{}return false}
  }
  // The edit this tab was about to write when another tab replaced the data: kept next to the other set-aside copies, so it can
- // still be read, downloaded and added back. The oldest of these copies makes room for the new one. Returns the copy's id or false.
- function keepOtherTab(snapshot){
-  let raw;try{raw=JSON.stringify(snapshot)}catch{return false}
-  if(typeof raw!=='string')return false;
-  const old=copies().filter(c=>c.kind==='other-tab');
-  pushedOut=false;
-  while(old.length>=MAX_OTHER_TAB){const c=old.pop();removeCopy(c.id);pushedOut=true}
+ // still be read, downloaded and added back. Only prune once the new copy has actually made it to disk.
+ function keepEdit(external){
+  const snapshot=pending?.snapshot||unsaved;
+  if(!snapshot)return;
+  const raw=JSON.stringify(snapshot);
+  if(raw===external)return;
   const id=freeKey(OTHER_TAB_KEY);
-  try{global.localStorage.setItem(id,raw)}catch{return false}
-  return id;
+  try{global.localStorage.setItem(id,raw)}
+  catch{memoryCopies.set(String(++nextEdit),raw);notice=null;return}
+  const old=copies().filter(c=>c.kind==='other-tab'&&c.id!==id);
+  let pushed=false;
+  for(const c of old.slice(MAX_OTHER_TAB-1))if(removeCopy(c.id))pushed=true;
+  notice={kind:'other-tab',id,pushed};
+  try{options.onSetAside?.(id)}catch{}
  }
  function setAside(){
   // Never overwrite unreadable data silently: keep every distinct unreadable copy, within a bounded count and size.
@@ -155,6 +176,7 @@ function create(options){
   return parts.join('; ');
  }
  function message(){
+  if(kind()==='replacement')return word('Другая вкладка изменила архив. Прочитать его не удалось. Редактирование приостановлено. Скачайте обе версии перед обновлением страницы.','Another tab changed the archive. The new file could not be read. Editing is paused. Download both versions before reloading.');
   if(kind()==='newer')return word('Данные в этом браузере сохранены более новой версией приложения. Чтобы ничего не потерять, редактирование приостановлено — обновите страницу.','The data in this browser was saved by a newer version of the app. Editing is paused so nothing is lost — reload the page.');
   if(kind()==='partial')return word(`Часть сохранённых данных не читается (${partList()}). Всё остальное открыто. Нечитаемые записи отложены без изменений — они на странице «Персонажи», в разделе «Корзина и отложенные данные».`,`Some saved data could not be read (${partList()}). Everything else is open. The unreadable records were set aside unchanged — see Bin and set-aside data on the Characters page.`);
   if(paused)return word('Сохранённые в браузере данные не распознаны, а отложить их копию не удалось: не хватает места или уже хранится 5 отложенных копий. Редактирование приостановлено. Скачайте исходный файл, затем начните заново.','Saved browser data could not be read and could not be set aside: storage is full or 5 set-aside copies are already kept. Editing is paused. Download the original, then start fresh.');
@@ -163,16 +185,25 @@ function create(options){
  function noticeMessage(){
   if(!notice)return '';
   const more=notice.pushed?word(' Самая старая из прежних копий «изменено в другой вкладке» удалена: хранится не больше трёх.',' The oldest earlier «changed in another tab» copy was removed: at most three are kept.'):'';
-  return noticeText()+more;
- }
- function noticeText(){
-  return notice.id?word('Изменено в другой вкладке. Ваша последняя правка здесь не успела сохраниться и могла пропасть, поэтому её копию мы отложили. Скачайте её сейчас или найдите позже на странице «Персонажи», в разделе «Корзина и отложенные данные».','Changed in another tab. Your last edit here had not been saved yet and could be lost, so a copy of it was set aside. Download it now or find it later on the Characters page, under Bin and set-aside data.')
-   :word('Изменено в другой вкладке. Ваша последняя правка здесь не успела сохраниться, а отложить её копию не удалось: не хватает места. Повторите правку.','Changed in another tab. Your last edit here had not been saved yet, and a copy could not be set aside because storage is full. Please make the edit again.');
+  return word('Изменено в другой вкладке. Ваша последняя правка здесь не успела сохраниться и могла пропасть, поэтому её копию мы отложили. Скачайте её сейчас или найдите позже на странице «Персонажи», в разделе «Корзина и отложенные данные».','Changed in another tab. Your last edit here had not been saved yet and could be lost, so a copy of it was set aside. Download it now or find it later on the Characters page, under Bin and set-aside data.')+more;
  }
  function followerMessage(){return word('Приложение уже открыто в другой вкладке, поэтому здесь можно только смотреть: правки сохраняет та вкладка. Закройте её или нажмите «Открыть здесь» — тогда править можно будет в этой вкладке, а в другой останется просмотр.','The app is already open in another tab, so this one is view only: that tab saves the edits. Close it, or press “Open here” — then you can edit in this tab and the other one becomes view only.')}
  function extraPanels(){
   let html='';
-  if(notice)html+=`<div class="store-issue store-other-tab" role="status"><p>${esc(noticeMessage())}</p><div class="store-issue-actions">${notice.id?`<button type="button" class="btn ghost" data-store-action="download-notice">${word('Скачать копию правки','Download the edit')}</button>`:''}<button type="button" class="btn primary" data-store-action="dismiss-notice">${word('Понятно','Got it')}</button></div></div>`;
+  if(unsaved){
+   const text=paused?word('Ваши изменения остались в этой вкладке.','Your changes are still in this tab.'):word('Не удалось сохранить изменения в браузере. Скачайте их в файл перед закрытием вкладки. Проверьте доступ к хранилищу и свободное место.','The browser could not save your changes. Download them before closing this tab. Check storage permissions and free space.');
+   const retry=paused?'':`<button type="button" class="btn ghost" data-store-action="retry-save">${word('Повторить сохранение','Retry save')}</button>`;
+   html+=`<div class="store-issue store-unsaved" role="alert"><p>${text}</p><div class="store-issue-actions"><button type="button" class="btn primary" data-store-action="download-unsaved">${word('Скачать изменения','Download changes')}</button>${retry}</div></div>`;
+  }
+  if(notice)html+=`<div class="store-issue store-other-tab" role="status"><p>${esc(noticeMessage())}</p><div class="store-issue-actions"><button type="button" class="btn ghost" data-store-action="download-notice">${word('Скачать копию правки','Download the edit')}</button><button type="button" class="btn primary" data-store-action="dismiss-notice">${word('Понятно','Got it')}</button></div></div>`;
+  if(memoryCopies.size){
+   const text=word('Изменено в другой вкладке. Для копий ваших правок не хватает места. Скачайте нужные версии перед закрытием вкладки.','Changed in another tab. There is no room for copies of your edits. Download the versions you need before closing this tab.');
+   const actions=Array.from(memoryCopies.keys(),id=>{
+    const n=memoryCopies.size>1?word(' №',' #')+id:'';
+    return `<div class="store-issue-actions"><button type="button" class="btn primary" data-store-action="download-conflict" data-store-edit="${id}">${word('Скачать копию правки','Download the edit')+n}</button><button type="button" class="btn ghost" data-store-action="dismiss-notice" data-store-edit="${id}">${word('Отбросить правку','Discard edit')+n}</button></div>`;
+   }).join('');
+   html+=`<div class="store-issue store-other-tab" role="alert"><p>${text}</p>${actions}</div>`;
+  }
   if(follower)html+=`<div class="store-issue store-follower" role="status"><p>${esc(followerMessage())}</p><div class="store-issue-actions"><button type="button" class="btn primary" data-store-action="take-over">${word('Открыть здесь','Open here')}</button></div></div>`;
   return html;
  }
@@ -181,10 +212,12 @@ function create(options){
   if(app){app.inert=!started||paused||erased;app.setAttribute('aria-busy',String(!started))}
   if(!status)return;
   if(erased){status.hidden=false;status.innerHTML=`<div class="store-issue store-erased" role="alert"><p>${esc(word('Данные стёрты в другой вкладке — обновите страницу.','Data was erased in another tab — reload the page.'))}</p><div class="store-issue-actions"><button type="button" class="btn primary" data-store-action="reload">${word('Обновить страницу','Reload page')}</button></div></div>`;return}
-  if(!issue){const extra=extraPanels();status.hidden=!extra;status.innerHTML=extra;return}
+  if(!issue){const extra=extraPanels();status.hidden=!extra;if(status.innerHTML!==extra)status.innerHTML=extra;return}
   status.hidden=false;
-  const downloadButton=`<button type="button" class="btn ghost" data-store-action="download-issue">${word('Скачать исходные данные','Download original data')}</button>`;
-  const actions=kind()==='newer'?`<button type="button" class="btn primary" data-store-action="reload">${word('Обновить страницу','Reload page')}</button>${downloadButton}`:paused?`${downloadButton}<button type="button" class="btn primary" data-store-action="reset">${word('Начать заново','Start fresh')}</button>`:`${downloadButton}<button type="button" class="btn ghost" data-store-action="dismiss">${word('Скрыть','Dismiss')}</button>`;
+  const replacement=kind()==='replacement';
+  const labelFile=replacement?word('Скачать архив другой вкладки','Download the other tab’s archive'):word('Скачать исходные данные','Download original data');
+  const downloadButton=`<button type="button" class="btn ghost" data-store-action="download-issue">${labelFile}</button>`;
+  const actions=kind()==='newer'||replacement?`${downloadButton}<button type="button" class="btn primary" data-store-action="reload">${word('Обновить страницу','Reload page')}</button>`:paused?`${downloadButton}<button type="button" class="btn primary" data-store-action="reset">${word('Начать заново','Start fresh')}</button>`:`${downloadButton}<button type="button" class="btn ghost" data-store-action="dismiss">${word('Скрыть','Dismiss')}</button>`;
   status.innerHTML=`<div class="store-issue" role="alert"><p>${esc(message())}</p><div class="store-issue-actions">${actions}</div></div>`+extraPanels();
  }
  // Focus must not fall to the page when the button that was pressed goes away with its panel.
@@ -194,14 +227,25 @@ function create(options){
   const action=button.dataset.storeAction;
   if(action==='download-issue'&&issue)download(issue.raw??'',`nightcity-red-original-${new Date().toISOString().slice(0,10)}.json`);
   if(action==='dismiss'){issue=null;paint()}
-  if(action==='dismiss-notice'){notice=null;paint();refocus()}
+  const edit=button.dataset.storeEdit??(!notice&&memoryCopies.size===1?memoryCopies.keys().next().value:null);
+  if(action==='dismiss-notice'){if(edit)memoryCopies.delete(edit);else notice=null;paint();refocus()}
+  if(action==='download-conflict'&&memoryCopies.has(edit))download(memoryCopies.get(edit),`nightcity-red-other-tab-${new Date().toISOString().slice(0,10)}-${edit}.json`);
+  if(action==='download-unsaved'&&unsaved)download(JSON.stringify(pending?.snapshot||unsaved),`nightcity-red-unsaved-${new Date().toISOString().slice(0,10)}.json`);
+  if(action==='retry-save'&&unsaved&&!paused){const quiet=!pending;if(flush().ok||!unsaved||paused)refocus();else if(quiet)notifyFailure()}
   if(action==='download-notice'&&notice?.id){const raw=readCopy(notice.id);if(raw!==null)download(raw,`nightcity-red-other-tab-${new Date().toISOString().slice(0,10)}.json`)}
   if(action==='take-over')takeOver();
-  if(action==='reload'){try{global.location.reload()}catch{}}
-  if(action==='reset'){
+  if(action==='reload'){
+   if((unsaved||memoryCopies.size)&&!global.confirm(word('При обновлении страницы несохранённые правки пропадут. Вы скачали нужные версии и готовы продолжить?','Reloading will discard unsaved edits. Have you downloaded the versions you need and are you ready to continue?')))return;
+   try{global.location.reload()}catch{}
+  }
+  if(action==='reset'&&paused&&!follower&&kind()==='unreadable'&&issue){
    if(!global.confirm(word('Заменить нераспознанные данные пустым архивом? Скачайте исходный файл заранее.','Replace the unreadable data with an empty archive? Download the original first.')))return;
-   paused=false;issue=null;unsaved=null;failed=false;lastWritten=null;hadArchive=false;
-   try{global.localStorage.removeItem(KEY)}catch{}
+   try{
+    // Another tab may have recovered the archive while this question was open.
+    if(global.localStorage.getItem(KEY)!==issue.raw){global.location.reload();return}
+    global.localStorage.removeItem(KEY);
+   }catch{notifyFailure();return}
+   paused=false;issue=null;unsaved=null;failed=false;lastWritten=null;
    paint();
    options.onScopeChange?.(SCOPE);
   }
@@ -216,26 +260,32 @@ function create(options){
  }
  // The data was written by another tab: this tab shows it. An edit this tab had queued is not simply discarded: it is set aside.
  function takeExternal(raw){
-  if(typeof raw!=='string'||raw===lastWritten)return;
+  if(paused||typeof raw!=='string'||raw===lastWritten)return;
   let next;try{next=JSON.parse(raw)}catch{return}
   // A newer app version in another tab wrote this: stop writing here so this tab cannot overwrite it with older data.
-  if(options.isNewer?.(next)){drop('paused');unsaved=null;paused=true;issue={kind:'newer',raw};paint();return}
+  if(options.isNewer?.(next)){keepEdit(raw);drop('paused');unsaved=null;failed=false;paused=true;issue={kind:'newer',raw};paint();refocus();return true}
   if(!options.validate||!options.validate(next))return;
-  const unsent=[pending?.snapshot,unsaved].filter(x=>x&&JSON.stringify(x)!==raw);
-  if(unsent.length){
-   const id=keepOtherTab(unsent[0]);
-   notice={kind:'other-tab',id:id||'',pushed:!!id&&pushedOut};
-   if(id)try{options.onSetAside?.(id)}catch{}
-  }
+  keepEdit(raw);
   drop('replaced');unsaved=null;failed=false;
   lastWritten=raw;
   try{options.apply(next);options.onExternalChange?.()}catch{}
-  if(notice)paint();
+  paint();
+  return true;
  }
  /* One tab writes at a time. The first tab takes a lock that lives as long as the page; the others wait for it and meanwhile
     only show the data (they follow what the writing tab saves). When the writing tab closes, the next one takes over and first
     reads what was saved. «Открыть здесь» takes the lock from the other tab on purpose. Where Web Locks do not exist nothing changes. */
- const locks=()=>options.locks||global.navigator?.locks||null;
+ let closed=false,releaseLock=null;
+ const locks=()=>closed?null:options.locks||global.navigator?.locks||null;
+ function onPageHide(event){
+  flush();
+  if(event?.persisted!==false)return; // A page in the back/forward cache can still return.
+  // WebKit can reject a lock after navigation, when window already points at the next document.
+  // Stop this page's callbacks before releasing its lock so they cannot render or queue again.
+  closed=true;
+  releaseLock?.();
+  releaseLock=null;
+ }
  function becomeLeader(){
   leader=true;
   if(!follower)return;
@@ -245,17 +295,19 @@ function create(options){
  }
  function becomeFollower(){
   leader=false;
-  if(!follower){follower=true;if(pending){const job=pending;pending=null;if(timer){clearTimeout(timer);timer=null}
-   // An edit accepted before this tab knew it was not the writer is kept, not lost: it is set aside and the person is told.
-   let same=false;try{same=JSON.stringify(job.snapshot)===global.localStorage.getItem(KEY)}catch{}
-   if(!same){const id=keepOtherTab(job.snapshot);notice={kind:'other-tab',id:id||'',pushed:!!id&&pushedOut};if(id)try{options.onSetAside?.(id)}catch{}}
-   for(const resolve of job.waiters)resolve({ok:false,reason:'follower'})}options.onScopeChange?.(null);paint()}
+  if(!follower){
+   follower=true;
+   // Cover both the initial lock race and an unsuccessful flush when another tab takes the lock.
+   let current=null;try{current=global.localStorage.getItem(KEY)}catch{}
+   keepEdit(current);drop('follower');unsaved=null;failed=false;
+   options.onScopeChange?.(null);paint();
+  }
   waitForLock();
  }
- function hold(lock){if(!lock)return undefined;becomeLeader();return new Promise(()=>{})}
+ function hold(lock){if(closed||!lock)return undefined;becomeLeader();return new Promise(resolve=>{releaseLock=resolve})}
  function lost(error){
   // The lock was taken from this tab by «Открыть здесь» in another: what is queued here goes out first, then this tab only shows.
-  if(!started||!(error&&error.name==='AbortError'))return;
+  if(closed||!started||!(error&&error.name==='AbortError'))return;
   flush();becomeFollower();
  }
  function waitForLock(){
@@ -266,7 +318,9 @@ function create(options){
  function claimLeadership(){
   const l=locks();if(!l||typeof l.request!=='function')return;
   const attempt=left=>{
+   if(closed)return;
    try{Promise.resolve(l.request(LOCK_NAME,{ifAvailable:true},lock=>{
+    if(closed)return;
     if(!lock){if(left>0)setTimeout(()=>attempt(left-1),LOCK_RETRY);else becomeFollower();return undefined}
     return hold(lock);
    })).catch(lost)}catch{}
@@ -284,18 +338,18 @@ function create(options){
   try{
    const s=global.navigator?.storage;
    if(!s?.persist){persistence='unsupported';answer=Promise.resolve()}
-   else{persistence='pending';answer=Promise.resolve(s.persisted?s.persisted():false).then(p=>p||s.persist()).then(p=>{persistence=p===true?'granted':'denied'},()=>{persistence='denied'})}
+   else{persistence='pending';answer=Promise.resolve(s.persisted?s.persisted():false).then(p=>p||(!closed&&s.persist())).then(p=>{persistence=p===true?'granted':'denied'},()=>{persistence='denied'})}
   }catch{persistence='unsupported';answer=Promise.resolve()}
-  answer.then(()=>{try{options.onPersistence?.(persistence)}catch{}});
+  answer.then(()=>{if(closed)return;try{options.onPersistence?.(persistence)}catch{}});
  }
  function start(){
   if(started)return;
   started=true;
-  try{hadArchive=global.localStorage.getItem(KEY)!==null}catch{}
+  try{lastWritten=global.localStorage.getItem(KEY)}catch{}
   if(issue&&(kind()==='newer'||!setAside()))paused=true;
   status?.addEventListener('click',onStatusClick);
   global.addEventListener?.('storage',onStorage);
-  global.addEventListener?.('pagehide',flush);
+  global.addEventListener?.('pagehide',onPageHide);
   global.document?.addEventListener?.('visibilitychange',()=>{if(global.document.visibilityState==='hidden')flush()});
   checkPersistence();
   paint();
@@ -310,9 +364,9 @@ function create(options){
   halt:markErased,
   isErased:()=>erased,
   takeOver,
-  notice:()=>notice?{...notice}:null,
+  notice:()=>notice?{...notice}:memoryCopies.size?{kind:'other-tab',id:'',pushed:false}:null,
   hasDraft:()=>false,
-  hasQueued(){flush();return false},
+  hasQueued(){flush();return !!(pending||unsaved)},
   refreshLanguage(){paint()},
   persistence:()=>persistence,
   markBackup(){try{global.localStorage.setItem(BACKUP_AT_KEY,new Date().toISOString())}catch{}},

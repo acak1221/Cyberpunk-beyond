@@ -129,8 +129,104 @@ test('the styles: a 44 px floating button above the bottom bar, hidden in print;
   assert.equal(code.includes('\r') || css.includes('\r'), false); assert.doesNotMatch(code, /fetch\(|XMLHttpRequest|WebSocket|Math\.random/, 'no dice of its own: everything goes through Rolls');
 });
 
+test('named rolls: explicit numbers only, valid dice and checks, no sharing or sheet fields', () => {
+  const { Q } = setup();
+  const die = {kind:'dice',n:2,sides:6,bonus:-2,label:'  Drop   table '};
+  const check = {kind:'check',stat:7,skill:6,mod:-4,dv:13,label:'Spot',ignoreFumble:true};
+  eq(Q.cleanPreset({...die,private:true,character:'other'}),{...die,label:'Drop table'});
+  eq(Q.cleanPreset(check),check);
+  assert.equal(Q.formula(die),'2d6 − 2');
+  assert.equal(Q.formula(check),'1d10 + 9 · DV 13');
+  assert.equal(Q.formula({...check,stat:1,skill:1,mod:-3,dv:0}),'1d10 − 1');
+  for (const bad of [null, [], {...die,kind:'anything'}, {...die,n:false}, {...die,n:0}, {...die,n:51},
+    {...die,sides:1}, {...die,sides:'6'}, {...die,sides:Infinity}, {...die,bonus:101}, {...die,bonus:2.5},
+    {...die,label:' '}, {...die,label:'x'.repeat(41)}, {...check,skill:21}, {...check,stat:-1},
+    {...check,mod:NaN}, {...check,dv:100}, {...check,dv:-1}]) assert.equal(Q.cleanPreset(bad),null);
+});
+
+test('saved rolls are local, escaped, capped, unique by name and ignored if malformed', () => {
+  const entry = {kind:'dice',n:3,sides:8,bonus:4,label:'<b>3</b>'};
+  const raw = [null,entry,{...entry,label:'<B>3</B>'},...Array.from({length:10},(_,i)=>({...entry,label:'Name '+i}))];
+  const { Q, rolls } = setup({stored:{'nc-pref-quick-dice-presets':JSON.stringify(raw)}});
+  assert.equal(Q.presets().length,8); assert.equal(Q.presets()[1].label,'Name 0');
+  const html = Q.sheetHTML('en');
+  assert.match(html,/&lt;b&gt;3&lt;\/b&gt;/); assert.doesNotMatch(html,/<b>3<\/b>/);
+  assert.match(html,/3d8 \+ 4/); assert.match(html,/data-qd-use="0"/);
+  assert.match(Q.launcher('en'),/data-quick-dice-open/);
+  assert.equal(rolls.length,0,'opening or drawing the sheet does not roll');
+});
+
+test('the preview uses the rules reference for DV, shows the real range for Fumble Recovery and permits negative totals', () => {
+  const { Q, win } = setup();
+  const check = {kind:'check',stat:4,skill:4,mod:-1,dv:12};
+  win.SkillReference = {chance:(base,dv)=>{assert.equal(base,7);assert.equal(dv,12);return .50}};
+  assert.equal(Q.outlook('ru',check),'Шанс успеха 50%');
+  assert.equal(Q.outlook('en',{...check,ignoreFumble:true}),'Total from 8 to 27');
+  assert.equal(Q.outlook('en',{...check,dv:0}),'Total from -2 to 27');
+  assert.equal(Q.outlook('en',{kind:'dice',n:2,sides:6,bonus:-4}),'Total from -2 to 8');
+});
+
+test('one explicit tap repeats the named recipe and never replaces the manual fields', () => {
+  const entry = {kind:'check',stat:6,skill:5,mod:-2,dv:14,label:'Spot',ignoreFumble:false};
+  const s = setup({stored:{'nc-pref-quick-dice-presets':JSON.stringify([entry])}});
+  s.Q.open(s.opener);
+  const fire = i => s.doc.fire('click',{target:{closest:q=>q==='[data-qd-use]'?{dataset:{qdUse:String(i)}}:null}});
+  fire(0); fire(2);
+  eq(s.rolls,[['replay',entry]]);
+  assert.equal(s.store.has('nc-pref-quick-dice'),false);
+  s.Q.close();
+  assert.equal(s.doc.activeElement,s.opener);
+});
+
+test('presets: open a roll from history without rolling or mutating its recipe', () => {
+  const s = setup(), recipe = Object.freeze({kind:'dice',n:6,sides:6,label:''});
+  assert.equal(s.Q.fromHistory(s.opener,{...recipe,n:999}),false);
+  assert.equal(s.Q.fromHistory(s.opener,recipe),true);
+  assert.equal(s.rolls.length,0); assert.equal(recipe.label,'');
+  s.doc.fire('keydown',key('Escape'));
+  assert.equal(s.doc.activeElement,s.opener);
+});
+
+test('a concurrent edit cannot be overwritten by Undo, and a duplicate name never replaces an existing roll', () => {
+  const storage='nc-pref-quick-dice-presets', a={kind:'dice',n:2,sides:6,bonus:0,label:'Train'};
+  const s=setup({stored:{[storage]:JSON.stringify([a])}});
+  s.Q.open(s.opener);const q=s.sheet().queries;
+  const press=(selector,props={})=>s.doc.fire('click',{target:{closest:x=>x===selector?{dataset:props}:null}});
+  q['[data-qd-name]']={value:'  TRAIN '};q['[data-qd-error]']={};q['#qd-feedback']={};
+  press('[data-qd-custom]');press('[data-qd-save]');
+  assert.match(q['[data-qd-error]'].textContent,/уже есть/);eq(s.Q.presets(),[a]);
+  press('[data-qd-cancel]');press('[data-qd-edit]',{qdEdit:'0'});press('[data-qd-remove]');
+  eq(s.Q.presets(),[]);
+  const b={...a,label:'Other'};s.store.set(storage,JSON.stringify([b]));
+  press('[data-qd-undo]');eq(s.Q.presets(),[b]);
+  assert.match(q['#qd-feedback'].innerHTML,/другой вкладке/);assert.equal(s.rolls.length,0);
+});
+
+test('the full set fits UIMemory, even with names containing quotes and escape characters', () => {
+  const s=setup();
+  const list=Array.from({length:8},(_,i)=>s.Q.cleanPreset({kind:'check',stat:20,skill:20,mod:-100,dv:99,ignoreFumble:true,label:i+'\\"'.repeat(15)}));
+  assert.equal(s.win.UIMemory.set('quick-dice-presets',list),true);eq(s.Q.presets(),list);
+});
+
 // ---- the roll chip ----
 const chip = () => load(['roll-chip.js']);
+
+test('the displayed total stays exact even for negative rolls; reduced motion skips the animation entirely', () => {
+  for(const reduced of [true,false]) {
+    let observed, animated = 0, intervals = 0;
+    const {doc} = load(['motion.js'], {
+      sessionStorage:{getItem:()=>'1'},matchMedia:q=>({matches:reduced&&q.includes('reduced-motion')}),
+      globals:{ MutationObserver:class { constructor(cb){observed=cb} observe(){} }, setInterval(){intervals++}, clearInterval(){} }
+    });
+    const total=doc.el('span');total.textContent='-99';total.animate=()=>{animated++};
+    doc.queries['#app-notice.roll-notice.visible .roll-total']=total;
+    const notice=[{target:{id:'app-notice'}}];
+    observed(notice); observed(notice);
+    assert.equal(total.textContent,'-99');
+    assert.equal(intervals,0,'the chip must not replace the result with random numbers');
+    assert.equal(animated,reduced?0:1,'the same number is animated at most once');
+  }
+});
 
 test('parse: the first line is the title, the rest the detail; a verdict is read only from the end of the detail', () => {
   const C = chip().win.RollChip;

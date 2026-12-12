@@ -10,7 +10,7 @@ const SRC = {
   characters: [{ id: 'v1', name: 'Vee', role: 'solo' }, { id: 'j', name: 'Ёжик', role: 'tech' }],
   current: { id: 'v1', name: 'Vee', skills: [{ key: 'Evasion', ru: 'Уклонение', en: 'Evasion', level: 4 }, { key: 'Athletics', ru: 'Атлетика', en: 'Athletics', level: 2 }] },
   campaigns: [{ id: 'k1', name: 'Ночной рейд', round: 3 }],
-  canNextTurn: true,
+  nextTurnId: 'k1',
   catalog: [{ id: 'weapon-light-melee-weapon', label: 'Лёгкое оружие ближнего боя', hint: '', words: 'Light Melee Weapon' }],
   rules: [{ id: 'evasion', label: 'Уклонение', hint: 'Бой', words: 'Evasion 172' }, { id: 'wounds', label: 'Ранения', hint: 'Здоровье', words: 'Wounds' }],
 };
@@ -26,7 +26,9 @@ test('build: one index over screens, characters, skills, campaigns, catalog, rul
   assert.equal(e.filter(x => x.kind === 'screen').length, 4, 'a view name that is not a plain route is dropped');
   const skill = e.find(x => x.kind === 'skill' && x.run.skill === 'Evasion');
   assert.equal(skill.label, 'Бросить Уклонение'); assert.match(skill.hint, /Vee · уровень 4/); eq(skill.run, { type: 'roll', id: 'v1', skill: 'Evasion' });
-  assert.ok(e.find(x => x.label === 'Следующий ход'), 'next turn when a tracker has people');
+  const next = e.find(x => x.label === 'Следующий ход');
+  eq(next.run, { type: 'next-turn', id: 'k1' });
+  assert.equal(next.hint, 'Ночной рейд · Раунд 3');
   assert.ok(e.find(x => x.label === 'Открыть ведущего'));
   assert.equal(new Set(e.map(x => x.id)).size, e.length, 'ids are unique');
   eq(e.find(x => x.kind === 'campaign').run, { type: 'campaign', id: 'k1' });
@@ -35,7 +37,7 @@ test('build: one index over screens, characters, skills, campaigns, catalog, rul
 
 test('build: no next turn without a fight, English labels, no skills without a character, broken rows are ignored', () => {
   const C = P();
-  assert.equal(C.build({ ...SRC, canNextTurn: false }).some(x => x.label === 'Следующий ход'), false);
+  for (const nextTurnId of [null, 'missing']) assert.equal(C.build({ ...SRC, nextTurnId }).some(x => x.label === 'Следующий ход'), false);
   const en = C.build({ ...SRC, lang: 'en' });
   assert.ok(en.find(x => x.label === 'Roll Evasion')); assert.ok(en.find(x => x.label === 'Next turn')); assert.ok(en.find(x => x.label === 'Open Game Master tools'));
   assert.equal(C.build({ ...SRC, current: null }).some(x => x.kind === 'skill'), false);
@@ -73,17 +75,17 @@ test('rank: the limit holds, and an alias function can rescue an entry the words
 test('run: every kind of entry does its own thing through the app, and a missing module is a quiet no', () => {
   const calls = [], h = load(['command-palette.js']), C = h.win.CommandPalette;
   h.win.App = { setView: v => (calls.push('view ' + v), true), open: id => (calls.push('open ' + id), true), rollSkill: (id, s) => (calls.push(`roll ${id} ${s}`), true), search: (v, q) => (calls.push(`search ${v} ${q}`), true) };
-  h.win.Home = { openCampaign: id => (calls.push('camp ' + id), true), nextTurn: () => (calls.push('next'), true) };
+  h.win.Home = { openCampaign: id => (calls.push('camp ' + id), true) };
   h.win.QuickDice = { open: () => (calls.push('dice'), true) };
-  for (const run of [{ type: 'view', view: 'gm' }, { type: 'open', id: 'v1' }, { type: 'roll', id: 'v1', skill: 'Evasion' }, { type: 'campaign', id: 'k1' }, { type: 'next-turn' }, { type: 'quick-dice' }, { type: 'search', view: 'catalog', query: 'Нож' }])assert.equal(C.run({ run }), true);
-  eq(calls, ['view gm', 'open v1', 'roll v1 Evasion', 'camp k1', 'next', 'dice', 'search catalog Нож']);
+  for (const run of [{ type: 'view', view: 'gm' }, { type: 'open', id: 'v1' }, { type: 'roll', id: 'v1', skill: 'Evasion' }, { type: 'campaign', id: 'k1' }, { type: 'quick-dice' }, { type: 'search', view: 'catalog', query: 'Нож' }])assert.equal(C.run({ run }), true);
+  eq(calls, ['view gm', 'open v1', 'roll v1 Evasion', 'camp k1', 'dice', 'search catalog Нож']);
   assert.equal(C.run({ run: { type: 'nope' } }), false); assert.equal(C.run(null), false);
-  h.win.Home = undefined; assert.equal(C.run({ run: { type: 'next-turn' } }), false);
+  h.win.Home = undefined; assert.equal(C.run({ run: { type: 'next-turn', id: 'k1' } }), false);
 });
 
 // ---- the dialog ----
-function dialog({ app = {}, extra = {} } = {}) {
-  const h = load(['command-palette.js']);
+function dialog({ app = {}, modules = [] } = {}) {
+  const h = load([...modules, 'command-palette.js']);
   const { doc, win } = h, C = win.CommandPalette, calls = [];
   const appEl = doc.el('div'); doc.queries['#app'] = appEl;
   const main = doc.el('div'); doc.queries['#main-content'] = main;
@@ -106,6 +108,69 @@ function dialog({ app = {}, extra = {} } = {}) {
   };
   return { ...h, C, calls, appEl, main, root: () => doc.all.find(x => x.className === 'cmdk' && x.isConnected) };
 }
+
+function turnDialog(campaigns, lastCampaign) {
+  const state = { campaigns, characters: [] };
+  const d = dialog({ modules: ['ui-memory.js', 'campaigns.js', 'home.js'], app: { getState: () => state, lang: () => 'en' } });
+  const tracker = d.win.Campaigns;
+  tracker.select(campaigns[0]?.id);
+  const next = d.doc.el('button');
+  next.dataset.campaignAction = 'next';
+  next.closestMap = { '[data-campaign-action]': next };
+  next.click = () => tracker.handle({type: 'click', target: next}, {
+    ...state, lang: 'en', save: () => d.calls.push('save ' + tracker.selectedId()), render() {}
+  });
+  d.doc.queries['[data-campaign-action="next"]'] = next;
+  d.win.App.notifyAction = (message, label, undo) => { d.undo = undo; };
+  if (lastCampaign) d.win.UIMemory.set('home-campaign', lastCampaign);
+  d.doc.fire('keydown', key('k', { ctrlKey: true }));
+  d.root().input.value = 'next turn';
+  d.doc.fire('input', { target: d.root().input });
+  return d;
+}
+
+test('Ctrl+K advances exactly the campaign offered on Home, even with a stale tracker selection', () => {
+  const out = { id: 'a', name: 'First', roster: [{ out: true }] };
+  const live = { id: 'b', name: 'Second', round: 4, turnIndex: 0, roster: [{ id: 'x', out: true }, { id: 'y', out: false }] };
+  for (const [first, last] of [[out, 'b'], [{id: 'a', roster: []}, 'deleted']]) {
+    const d = turnDialog([first, live], last);
+    assert.match(d.root().list.innerHTML, /Second · Round 4/);
+    d.doc.fire('keydown', key('Enter'));
+    eq(d.calls, ['view campaigns', 'save b']);
+    assert.equal(live.turnIndex, 1);
+    d.undo();
+    assert.equal(live.turnIndex, 0);
+    eq(d.win.CommandPalette.recents(), ['action:next-turn']);
+  }
+});
+
+test('Ctrl+K offers no turn for an empty or eliminated Home roster and never substitutes another campaign', () => {
+  const out = { id: 'a', roster: [{ out: true }] }, live = { id: 'b', roster: [{}] };
+  for (const [campaigns, last] of [[[], null], [[out], null], [[out, live], null], [[live, out], 'a'],
+    [[live, {id: 'a', roster: []}], 'a'], [[out, {id: 'b', roster: [{out: true}]}], 'b']]) {
+    const d = turnDialog(campaigns, last);
+    assert.equal(d.root().none.hidden, false);
+    d.doc.fire('keydown', key('Enter'));
+    eq(d.calls, []);
+  }
+});
+
+test('Ctrl+K rechecks the campaign and its roster before Enter when data changed while open', () => {
+  for (const change of ['remembered', 'roster', 'removed']) {
+    const campaigns = [{id: 'a', roster: [{}]}, {id: 'b', roster: [{}]}];
+    const d = turnDialog(campaigns, 'b');
+    const notices = [];
+    d.win.App.notify = message => notices.push(message);
+    assert.match(d.root().list.innerHTML, /Next turn/);
+    if (change === 'remembered') d.win.UIMemory.set('home-campaign', 'a');
+    if (change === 'roster') campaigns[1].roster[0].out = true;
+    if (change === 'removed') campaigns.pop();
+    d.doc.fire('keydown', key('Enter'));
+    eq(d.calls, []);
+    eq(notices, [d.win.Home.t('en', 'changed')]);
+    eq(d.win.CommandPalette.recents(), []);
+  }
+});
 
 test('open: a labelled modal dialog with a combobox that owns a listbox; the rest of the page is inert; the focus is in the field', () => {
   const d = dialog(), opener = d.doc.el('button'); opener.isConnected = true; d.doc.activeElement = opener;
@@ -208,4 +273,96 @@ test('after a roll the keyboard follows the chip, so Details and Again can be us
   let chip = null; d.win.RollChip = { focus: () => { chip = d.doc.el('button'); d.doc.activeElement = chip; return true; } };
   d.C.open(); const root = d.root(); root.input.value = 'уклон'; d.doc.fire('input', { target: root.input }); d.doc.fire('keydown', key('Enter'));
   assert.ok(chip && d.doc.activeElement === chip, 'the focus is on the chip');
+});
+
+test('a theme in either language selects only that theme, including black when the control is present', () => {
+  const C = P();
+  for (const lang of ['en', 'ru']) {
+    const entries = C.build({ ...SRC, lang, blackTheme: true });
+    for (const [mode, queries] of [['light',['light','светлая']],['dark',['dark','темная']],['auto',['auto','авто']],['black',['black','чёрная']]]) {
+      for (const q of queries) eq(C.rank(entries, q).filter(e => e.run.type === 'theme').map(e => e.run.mode), [mode]);
+    }
+  }
+  const h = load(['command-palette.js']); h.win.App = {};
+  let clicked = 0; h.doc.queries['[data-ui-theme="black"]'] = { click: () => clicked++ };
+  assert.equal(h.win.CommandPalette.run({run:{type:'theme',mode:'black'}}), true);
+  assert.equal(clicked, 1);
+});
+
+test('rank: exact bilingual names come before prefixes, then text matches. Both layout mistakes can be corrected', () => {
+  const C = P(), entries = C.build({ ...SRC, rules:[
+    { id:'other', label:'Проверка', body:'Что означает ранение и когда оно проходит?' },
+    { id:'prefix', label:'Ранение глаза', alt:'Eye injury' },
+    { id:'exact', label:'Ранение', alt:'Injury', page:187 },
+  ]});
+  assert.equal(C.rank(entries, 'ранение')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'injury')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'означает проходит')[0].id, 'rule:other');
+  assert.equal(C.rank(entries, 'стр. 187')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'p. 187')[0].id, 'rule:exact');
+  assert.equal(C.rank(entries, 'erKjy')[0].id, 'skill:v1:Evasion');
+  assert.equal(C.rank(entries, 'умфышщт')[0].id, 'skill:v1:Evasion');
+  assert.equal(C.rank(entries, 'уклон zzz').length, 0);
+  assert.equal(C.rank(entries, '', 3).length, 3);
+});
+
+test('screen names can be typed in the other language and blank rows never break the command list', () => {
+  const C = P();
+  const entries=C.build({lang:'en',screens:[{view:'settings',label:'Settings'}],current:{id:'v1',skills:[null,{}]}});
+  assert.equal(C.rank(entries, 'настройки')[0].run.view, 'settings');
+  assert.equal(C.rank(entries, 'настройки')[0].label, 'Settings');
+});
+
+test('Ctrl+K uses the physical key on Russian keyboards. IME, repeat, and another modal are left alone', () => {
+  const d = dialog();
+  d.doc.fire('keydown', key('л', {ctrlKey:true,code:'KeyK'})); assert.ok(d.root());
+  d.doc.fire('keydown', key('л', {ctrlKey:true,code:'KeyK',repeat:true})); assert.ok(d.root());
+  d.doc.fire('keydown', key('Escape', {isComposing:true})); assert.ok(d.root());
+  d.doc.fire('keydown', key('Escape')); assert.equal(d.root(), undefined);
+  d.doc.fire('keydown', key('K', {ctrlKey:true,isComposing:true})); assert.equal(d.root(), undefined);
+  d.appEl.inert = true;
+  assert.equal(d.C.open(), false); assert.equal(d.appEl.inert, true);
+});
+
+test('bad local text is escaped, old scroll is cleared on a new query, and results announce their kind', () => {
+  const d = dialog();
+  d.win.CATALOG = [{id:'item-1',name:{ru:'<b>Визор</b>',en:'Visor'},price:250,page:361,details:{ru:'Тест',en:'Test'}}];
+  d.C.open(); const r = d.root();
+  r.list.scrollTop = 400;
+  r.input.value = 'visor'; d.doc.fire('input',{target:r.input});
+  assert.equal(r.list.scrollTop, 0);
+  assert.match(r.list.innerHTML,/&lt;b&gt;Визор/);
+  assert.doesNotMatch(r.list.innerHTML,/<b>Визор/);
+  assert.match(r.list.innerHTML,/aria-label="Каталог/);
+  assert.match(r.list.innerHTML,/250 eb/);
+  assert.match(r.list.innerHTML,/361/);
+  assert.match(r.list.innerHTML,/Visor/);
+});
+
+test('a full-text match shows the local sentence, with markup escaped and the other language kept out', () => {
+  const d = dialog();
+  d.win.RULES = [{id:'test',title:{ru:'Памятка',en:'Notes'},page:80,
+    text:{ru:'Проверка без <b>подсказок</b> даёт результат.',en:'A hidden phrase for the English language.'}}];
+  d.C.open();const r = d.root();
+  r.input.value = 'подсказок'; d.doc.fire('input',{target:r.input});
+  assert.match(r.list.innerHTML,/Проверка без &lt;b&gt;подсказок/);
+  assert.doesNotMatch(r.list.innerHTML,/hidden phrase|<b>/);
+  r.input.value = 'hidden phrase'; d.doc.fire('input',{target:r.input});
+  assert.match(r.list.innerHTML,/Памятка/);
+});
+
+test('a search waiting for a lazy chunk never redirects focus after the player went elsewhere', async () => {
+  const d = dialog(), state = {view:'catalog',catalogQuery:'Маяк'};
+  d.win.App.getState=()=>state; d.win.App.search=()=>true;
+  let complete;
+  d.win.NCLazy={missing:()=>['shop'],ensure:()=>new Promise(r=>{complete=r})};
+  const pending=d.doc.el('section');
+  pending.isConnected=true;pending.setAttribute('role','status');d.doc.queries['.nc-lazy']=pending;
+  const card=d.doc.el('article'),add=d.doc.el('button');add.dataset.id='beacon';card.queries['.catalog-add']=add;
+  d.doc.queries['#catalog-list .catalog-card']=[card];
+  const open=()=>d.C.run({id:'catalog:beacon',run:{type:'search',view:'catalog',query:'Маяк'}});
+  assert.equal(open(),true);state.view='settings';pending.isConnected=false;complete(true);await Promise.resolve();
+  assert.equal(card.focused,0);
+  state.view='catalog';pending.isConnected=true;open();pending.isConnected=false;complete(true);await Promise.resolve();
+  assert.equal(card.focused,1);
 });

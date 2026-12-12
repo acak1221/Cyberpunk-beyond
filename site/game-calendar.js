@@ -26,6 +26,7 @@
       gameDate: 'Дата игры', gameDateOff: 'Дата игры не задана.', dueN: 'дел', moved: 'Дата игры', todoWord: 'Дела', noTodo: 'дел нет', started: 'Дата игры задана', undone: 'Дата игры возвращена', caught: 'Дата игры догнала кампанию',
       livingW: 'жильё', healW: 'отдых', therapyW: 'терапия', hustleW: 'заработок', drugsW: 'вещества', drugYearW: 'год после терапии', makerW: 'проект', daysShort: 'дн.', weeksShort: 'нед.', monthsShort: 'мес.',
       living: 'Жильё и образ жизни не оплачены', toPay: 'к оплате за', grace: 'Отсрочка в неделю прошла: пока образ жизни не оплачен, в начале каждого дня — Death Save (стр. 378).',
+      housingBill: 'Жильё не оплачено', lifestyleBill: 'Образ жизни не оплачен', markHousing: 'Отметьте жильё без оплаты',
       heal: 'Отдых', upTo: 'до', healBy: 'BODY', healTimes: 'дни', therapyOne: 'Неделя терапии доступна', therapyMany: 'Недель терапии доступно', addiction: 'зависимость',
       hustle: 'Свободная неделя: можно бросить заработок', drugLeft: 'осталось', drugPassed: 'прошло', hoursShort: 'ч', yearEnded: 'Год после терапии', yearEnd2: 'истёк', yearMark: 'отметьте',
       project: 'Проект', ready: 'готов с', finish: 'завершите',
@@ -42,6 +43,7 @@
       gameDate: 'Game date', gameDateOff: 'Game date is not set.', dueN: 'due', moved: 'Game date', todoWord: 'Due', noTodo: 'nothing due', started: 'Game date set', undone: 'Game date restored', caught: 'Game date caught up with the campaign',
       livingW: 'rent', healW: 'rest', therapyW: 'therapy', hustleW: 'hustle', drugsW: 'substances', drugYearW: 'year after therapy', makerW: 'project', daysShort: 'd', weeksShort: 'wk', monthsShort: 'mo',
       living: 'Lifestyle and housing are not paid', toPay: 'due for', grace: 'The one-week grace is over: while lifestyle is unpaid, make a Death Save at the start of each day (p. 378).',
+      housingBill: 'Housing is unpaid', lifestyleBill: 'Lifestyle is unpaid', markHousing: 'Record rent-free housing',
       heal: 'Rest', upTo: 'up to', healBy: 'BODY', healTimes: 'days', therapyOne: 'A week of therapy is available', therapyMany: 'Weeks of therapy available', addiction: 'addiction',
       hustle: 'A free week: you can roll a hustle', drugLeft: 'left', drugPassed: 'passed', hoursShort: 'h', yearEnded: 'Year after therapy', yearEnd2: 'ended', yearMark: 'mark it',
       project: 'Project', ready: 'ready since', finish: 'finish it',
@@ -164,8 +166,12 @@
   }
   function setDate(cal, date, c) {
     if (!isObj(cal) || !parse(date) || !parse(cal.date)) return null;
-    if (date >= cal.date) return follow({ ...cal, date, marks: { ...(cal.marks || {}) } }, c);
     const marks = { ...(cal.marks || {}) };
+    if (date >= cal.date) {
+      // An older save can omit the living mark. Keep its original settled month before moving on.
+      if (date > cal.date && marks.living === undefined) marks.living = month(cal.date);
+      return follow({ ...cal, date, marks }, c);
+    }
     for (const k of Object.keys(marks)) {
       if (!KEYS.includes(k) && !drugKey(k)) continue;
       const lim = isMonthKey(k) ? month(date) : date;
@@ -188,13 +194,18 @@
 
     // rent and lifestyle
     probe(() => {
-      const L = window.LifestyleTools, v = L?.view?.(c), cur = month(date);
-      if (!v || !v.period || v.period > cur || !Array.isArray(v.due) || !v.due.length) return;
-      const behind = monthsBetween(v.period, cur) + 1;
-      const span = behind > 1 ? `${v.period} … ${cur} (${behind} ${t.monthsShort})` : v.period;
+      const plan = window.LifestyleTools?.monthlyPlan?.(c);
+      if (!plan?.first) return;
+      const { first, firstLife, months, firstTotal, period: cur } = plan;
+      const span = months > 1 ? `${first} … ${cur} (${months} ${t.monthsShort})` : first;
       // "Not now" only snoozes the row for the current month; the unpaid months and the warning stay.
-      if (cal.marks?.livingSnooze !== cur) out.push({ key: 'living', kind: 'living', period: v.period, months: behind, total: v.total, skippable: true, text: `${t.living}: ${span}, ${t.toPay} ${v.period}: ${fmtMoney(v.total)} eb` });
-      if (v.due.includes('life') && date >= v.period + '-08') out.push({ key: 'living-grace', kind: 'grace', warning: true, skippable: false, text: t.grace });
+      if (cal.marks?.livingSnooze !== cur) {
+        const label = !plan.lifeCount ? t.housingBill : !plan.homeCount || !plan.homePrice ? t.lifestyleBill : t.living;
+        const text = firstTotal ? `${label}: ${span}, ${t.toPay} ${first}: ${fmtMoney(firstTotal)} eb`
+          : `${t.markHousing} · ${plan.total ? first : span}`;
+        out.push({ key: 'living', kind: 'living', period: first, months, total: firstTotal, skippable: true, text });
+      }
+      if (firstLife && date >= firstLife + '-08') out.push({ key: 'living-grace', kind: 'grace', warning: true, skippable: false, text: t.grace });
     });
 
     // natural healing
@@ -359,9 +370,16 @@
     out += '</div></div>';
     if (camp && camp.gameDate > cal.date) out += `<p class="cal-camp">${esc(t.campaign)} «${esc(camp.name || '—')}»: ${esc(format(camp.gameDate, lang))} <button type="button" class="btn ghost" data-cal-catchup>${esc(t.catchup)}</button></p>`;
     out += `<h4 class="cal-sub">${esc(t.todo)}</h4>`;
-    if (!items.length) return out + `<p class="cal-empty">${esc(t.nothing)}</p></section>`;
-    out += '<div class="cal-due">' + items.map(x => `<p class="cal-row${x.warning ? ' cal-warning' : ''}" data-cal-row="${esc(x.key)}"><span class="cal-text">${esc(x.text)}</span>${x.warning ? '' : `<span class="cal-actions"><button type="button" class="btn ghost" data-cal-open="${esc(x.key)}">${esc(t.open)}</button>${x.skippable ? `<button type="button" class="btn ghost" data-cal-skip="${esc(x.key)}">${esc(t.skip)}</button>` : ''}</span>`}</p>`).join('') + '</div>';
-    return out + '</section>';
+    return out + '<div class="cal-due">' + rowsHTML(items, t) + '</div></section>';
+  }
+
+  function rowsHTML(items, t) {
+    if (!items.length) return `<p class="cal-empty">${esc(t.nothing)}</p>`;
+    return items.map(x => `<p class="cal-row${x.warning ? ' cal-warning' : ''}" data-cal-row="${esc(x.key)}"><span class="cal-text">${esc(x.text)}</span>${x.warning ? '' : `<span class="cal-actions"><button type="button" class="btn ghost" data-cal-open="${esc(x.key)}">${esc(t.open)}</button>${x.skippable ? `<button type="button" class="btn ghost" data-cal-skip="${esc(x.key)}">${esc(t.skip)}</button>` : ''}</span>`}</p>`).join('');
+  }
+  function refreshDue(c, lang) {
+    const box = window.document?.querySelector?.('#sheet-calendar .cal-due');
+    if (box) box.innerHTML = rowsHTML(due(c, { lang }), tx(lang));
   }
 
   // In-sheet jump: the downtime jump bar knows the tab of every section.
@@ -575,6 +593,6 @@
     parse, addDays, addMonths, diffDays, month, monthsBetween, format,
     read, dateOf, start, follow, setDate, advance, due, readyOn, campaignOf,
     consume, skip, catchUp, touchDrug,
-    short, sessionLine, render, handle, jump, campaignHTML, ownsCampaign, handleCampaign,
+    short, sessionLine, render, handle, refreshDue, jump, campaignHTML, ownsCampaign, handleCampaign,
   };
 })();

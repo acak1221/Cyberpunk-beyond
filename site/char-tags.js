@@ -23,11 +23,11 @@
 // More chips than CHIPS_MAX in one group are not drawn; those folders and tags are still found by the search field.
 const LIMITS=Object.freeze({FOLDER_MAX:40,TAG_MAX:24,TAGS_MAX:8,QUERY_MAX:80,CHIPS_MAX:40});
 const T={
- ru:{region:'Поиск и фильтр персонажей',search:'Поиск по имени',searchHint:'Имя, папка или метка',folders:'Папки',tags:'Метки',all:'Все',none:'Без папки',
+ ru:{region:'Поиск и фильтр персонажей',search:'Поиск по имени, роли, папке или метке',searchHint:'Имя, роль, папка или метка',folders:'Папки',tags:'Метки',all:'Все',none:'Без папки',
   shown:'Показано {n} из {m}',nothing:'Никого не найдено. Измените запрос или сбросьте фильтр.',reset:'Сбросить фильтр',
   edit:'Папка и метки',closeEditor:'Готово',folder:'Папка',folderIs:'Папка:',tagsAre:'Метки:',untitled:'Без имени',
   hint:'Через запятую, до 8 меток. Пустое поле убирает метки.',paused:'Сейчас изменения не сохраняются. Папка и метки остались прежними.'},
- en:{region:'Find and filter characters',search:'Search by name',searchHint:'Name, folder or tag',folders:'Folders',tags:'Tags',all:'All',none:'No folder',
+ en:{region:'Find and filter characters',search:'Search by name, role, folder or tag',searchHint:'Name, role, folder or tag',folders:'Folders',tags:'Tags',all:'All',none:'No folder',
   shown:'Showing {n} of {m}',nothing:'No one found. Change the search or reset the filter.',reset:'Reset filter',
   edit:'Folder and tags',closeEditor:'Done',folder:'Folder',folderIs:'Folder:',tagsAre:'Tags:',untitled:'Untitled',
   hint:'Separate with commas, up to 8 tags. An empty field removes the tags.',paused:'Changes are not being saved right now. The folder and tags stay as they were.'},
@@ -105,18 +105,25 @@ function index(characters){
  }
  return {folders:[...folders.values()].sort(byLabel),tags:[...tags.values()].sort(byLabel),none,total};
 }
-/* Does a character pass the filter {query, folder, tags}? Every word of the query must be somewhere in the name, the
-   folder or the tags; folder null means any, '' means "in no folder"; every picked tag must be on the sheet.
+/* Does a character pass the filter {query, folder, tags}? Every word of the query must be somewhere in the name, either
+   translation of the role, the folder or the tags; folder null means any, '' means "in no folder"; every picked tag must be on the sheet.
    The page draws a tag as "#tag", so a word typed with the # in front is looked for without it. */
+// Be lenient for typing only. The exact key still distinguishes two folders named with е and ё.
+const searchKey=s=>key(s).replace(/ё/g,'е');
 function matches(c,filter){
  if(!isObject(c))return false;
  const f=filter||{},r=read(c);
  if(f.folder!==null&&f.folder!==undefined&&key(r.folder)!==f.folder)return false;
  const picked=f.tags&&typeof f.tags==='object'&&typeof f.tags[Symbol.iterator]==='function'?[...f.tags]:[];
  if(picked.length){const own=new Set(r.tags.map(key));if(!picked.every(k=>own.has(k)))return false}
- const words=key(typeof f.query==='string'?f.query.slice(0,LIMITS.QUERY_MAX):'').split(' ').map(w=>w.replace(/^#+/,'')).filter(Boolean);
+ const words=searchKey(typeof f.query==='string'?f.query.slice(0,LIMITS.QUERY_MAX):'').split(' ').map(w=>w.replace(/^#+/,'')).filter(Boolean);
  if(!words.length)return true;
- const hay=key([typeof c.name==='string'?c.name.slice(0,200):'',r.folder,...r.tags].join(' '));
+ const roles=(global.RoleLine?.entries?.(c)||[{role:c.role}]).flatMap(({role})=>{
+  const name=Array.isArray(global.ROLES)?global.ROLES.find(row=>row?.id===role)?.name:null;
+  return [role,name?.ru,name?.en];
+ });
+ // Normalise each field separately so a long handle cannot cut off the last tags.
+ const hay=[c.name,...roles,r.folder,...r.tags].map(searchKey).join(' ');
  return words.every(w=>hay.includes(w));
 }
 
@@ -142,7 +149,7 @@ function groups(idx,lang){
 }
 const options=idx=>idx.folders.map(f=>`<option value="${esc(f.label)}"></option>`).join('');
 // One character has nothing to search or filter among; the bar appears with the second one or with the first folder or tag.
-const wanted=idx=>idx.total>=2||idx.folders.length>0||idx.tags.length>0;
+const wanted=idx=>active()||idx.total>=2||idx.folders.length>0||idx.tags.length>0;
 function statusText(shown,total,lang){return !active()?'':shown?t(lang,'shown').replace('{n}',shown).replace('{m}',total):t(lang,'nothing')}
 /* The bar above the list. The list of folder names for the editors (a datalist) is always there, the rest only when it
    has something to do. The number in the status line is filled in by apply(), which sees the cards. */
@@ -167,7 +174,6 @@ function card(c,lang){
 
 const doc=global.document;
 const pageLang=()=>{try{return global.App?.getState?.()?.lang}catch{return undefined}};
-const characterOf=id=>{const found=list.filter(c=>isObject(c)&&c.id===id);return found.length===1?found[0]:null};
 /* Shows and hides the cards by the filter and brings the chips, the status line and the reset button in step with it.
    The card that holds the focus is never hidden: a sheet must not vanish from under the hands of the player who is
    re-filing it. It leaves the list with the next press of a chip, when the focus has moved on. */
@@ -175,9 +181,11 @@ function apply(root,lang){
  const scope=root?.querySelector?root:doc;if(!scope?.querySelector)return;
  const bar=scope.querySelector('[data-char-tags-root]');if(!bar)return;
  const f=filter(),on=active(),focus=doc?.activeElement||null;let shown=0,total=0;
+ const byId=new Map();
+ if(on)for(const c of list)if(isObject(c))byId.set(c.id,byId.has(c.id)?null:c);
  for(const el of scope.querySelectorAll('[data-character-card]')||[]){
   if(!el.querySelector?.('[data-char-tags-card]'))continue; // the three cards of the first page have no folder line and are not filtered
-  total++;const c=characterOf(el.dataset?.characterCard),hide=on&&!(c&&matches(c,f))&&!(focus&&el.contains?.(focus));
+  total++;const c=byId.get(el.dataset?.characterCard),hide=on&&!(c&&matches(c,f))&&!(focus&&el.contains?.(focus));
   if(el.hidden!==hide)el.hidden=hide;if(!hide)shown++;
  }
  for(const b of bar.querySelectorAll('[data-char-tags]')||[]){
@@ -264,6 +272,16 @@ doc?.addEventListener?.('input',e=>{if(e.target?.matches?.('[data-char-tags="que
 // A search field has its own "clear" cross, and some browsers report it only as a `search` event.
 doc?.addEventListener?.('search',e=>{if(e.target?.matches?.('[data-char-tags="query"]'))typed(e.target)});
 doc?.addEventListener?.('change',e=>{if(e.target?.matches?.('[data-char-tags-field]'))commit(e.target)});
+// Enter in the search field opens the sole visible result through the normal Open action.
+// Selecting cards for the bin and composing input (for example with an IME) keep Enter.
+doc?.addEventListener?.('keydown',e=>{
+ if(e.key!=='Enter'||e.isComposing||e.repeat||e.defaultPrevented||!e.target?.matches?.('[data-char-tags="query"]'))return;
+ if(!query.trim()||global.CharList?.isSelecting?.())return;
+ const visible=[...doc.querySelectorAll('[data-character-card]')].filter(el=>!el.hidden);
+ if(visible.length!==1)return;
+ const button=visible[0].querySelector('[data-action="open"]');
+ if(button&&!button.disabled){e.preventDefault?.();button.click()}
+});
 // Enter in a field files the sheet at once instead of waiting for the field to lose the focus.
 doc?.addEventListener?.('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target?.matches?.('[data-char-tags-field]')){e.preventDefault?.();commit(e.target)}});
 doc?.addEventListener?.('toggle',e=>{const box=e.target?.matches?.('[data-char-tags-edit]')?e.target.closest('[data-char-tags-card]'):null,id=box?.dataset?.charTagsCard;if(!id)return;if(e.target.open)open.add(id);else open.delete(id)},true);

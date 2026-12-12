@@ -4,16 +4,17 @@
 //   nc-red.js     the core: everything the first screens need, ending with app.js. Comments and indentation are
 //                 stripped (scripts/strip.mjs); nothing is renamed.
 //   nc-<name>.js  lazy chunks (scripts/chunks.mjs): code of single screens, loaded when the screen is first opened.
-//   nc-red.css    all stylesheets, one file, loaded without blocking the first paint (index.html has a skeleton).
+//   nc-red.css    all stylesheets, compacted in order, loaded without blocking the first paint (index.html has a skeleton).
 //
 // node scripts/build.mjs [outDir] [--no-strip] [--update-budget]
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripJs } from './strip.mjs';
+import { stripCss, stripJs } from './strip.mjs';
 import { CHUNKS } from './chunks.mjs';
+import { assertBuildOutput } from './build-output.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = path.join(root, 'site');
@@ -36,10 +37,6 @@ async function walk(dir, base = '') {
   }
   return files.sort();
 }
-
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-await cp(src, out, { recursive: true });
 
 const sourceIndex = await readFile(path.join(src, 'index.html'), 'utf8');
 if (!sourceIndex.includes('<html lang="ru">')) throw new Error('index.html root element changed; update build.mjs');
@@ -65,16 +62,26 @@ for (const [name, chunk] of Object.entries(CHUNKS)) {
   }
 }
 const coreScripts = scripts.filter(file => !chunkOf.has(file));
+// Read each bundled file once. Copy only files we will actually serve, not hundreds of source files
+// that used to be copied to the output directory and immediately deleted.
+const source = new Map();
+const bundled = [...new Set([...scripts, ...styles])];
+// Bound open descriptors on machines with a low ulimit. Bundle order always comes from index.html.
+for (let i = 0; i < bundled.length; i += 32) {
+  await Promise.all(bundled.slice(i, i + 32).map(async file => {
+    source.set(file, await readFile(path.join(src, file), 'utf8'));
+  }));
+}
 
 // A module that throws while loading must not stop the ones after it (as with
 // separate <script> tags). Only whole-file IIFEs and plain window.X = … files
 // are wrapped: wrapping a file with top-level let/const would change its scope.
 const IIFE_START = /^(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*(?:\(function|window\.[A-Za-z_$][\w$]*\s*=)/;
 const IIFE_END = /(?:\}\)\((?:window|typeof window[^)]*|globalThis)?\);?|\];?|\};?)\s*$/;
-async function bundleScripts(files, header) {
+function bundleScripts(files, header) {
   let js = header;
   for (const file of files) {
-    const code = (await readFile(path.join(src, file), 'utf8')).replace(/\/\/# sourceMappingURL=.*$/m, '');
+    const code = source.get(file).replace(/\/\/# sourceMappingURL=.*$/m, '');
     const wrap = file !== 'app.js' && IIFE_START.test(code) && IIFE_END.test(code);
     const body = flags.has('--no-strip') ? code : stripJs(code);
     js += wrap
@@ -83,22 +90,28 @@ async function bundleScripts(files, header) {
   }
   return js;
 }
-const jsBundle = await bundleScripts(coreScripts, '/* Night City // RED — bundled by scripts/build.mjs; sources in site/. */\n');
+const jsBundle = bundleScripts(coreScripts, '/* Night City // RED — bundled by scripts/build.mjs; sources in site/. */\n');
 const chunkBundles = {};
 for (const [name, chunk] of Object.entries(CHUNKS)) {
   const files = scripts.filter(file => chunk.files.includes(file));
-  const js = await bundleScripts(files, `/* Night City // RED — chunk ${name}, loaded by lazy-chunks.js; sources in site/. */\n`);
+  const js = bundleScripts(files, `/* Night City // RED — chunk ${name}, loaded by lazy-chunks.js; sources in site/. */\n`);
   // The page knows a chunk has run by this global (lazy-chunks.js): a chunk that does not define it would load forever.
   if (!files.some(file => new RegExp(`\\b(?:window|global|root)\\.${chunk.probe}\\s*=(?!=)`).test(js))) throw new Error(`chunk ${name} never defines ${chunk.probe}`);
   chunkBundles[name] = js;
 }
 let cssBundle = '/* Night City // RED — bundled by scripts/build.mjs; sources in site/. */\n';
 for (const file of styles) {
-  const css = await readFile(path.join(src, file), 'utf8');
+  const css = source.get(file);
   if (/@import|@charset/.test(css)) throw new Error(`${file}: @import/@charset cannot be bundled`);
-  cssBundle += `\n/* ${file} */\n${css}\n`;
+  cssBundle += flags.has('--no-strip') ? `\n/* ${file} */\n${css}\n` : stripCss(css);
 }
-for (const file of [...scripts, ...styles]) await rm(path.join(out, file), { force: true });
+await assertBuildOutput(root, out);
+await rm(out, { recursive: true, force: true });
+await mkdir(out, { recursive: true });
+await cp(src, out, {
+  recursive: true,
+  filter: file => !source.has(path.relative(src, file).split(path.sep).join('/')),
+});
 await writeFile(path.join(out, 'nc-red.js'), jsBundle);
 for (const [name, js] of Object.entries(chunkBundles)) await writeFile(path.join(out, `nc-${name}.js`), js);
 await writeFile(path.join(out, 'nc-red.css'), cssBundle);
@@ -121,33 +134,47 @@ if (flags.has('--update-budget')) {
 const files = await walk(out);
 const hash = createHash('sha256'), pdfHash = createHash('sha256');
 // './' is index.html itself; the bundles get the ?v= the page loads them with (below).
-const precache = ['./'], pdfjs = {};
+const precache = ['./'], pdfjs = {}, bundleHashes = {};
+const BUNDLES = new Set(['nc-red.js', 'nc-red.css', ...Object.keys(CHUNKS).map(name => `nc-${name}.js`)]);
 let bytes = 0;
 for (const file of files) {
   if (SKIP.some(re => re.test(file)) || file === '404.html') continue;
   const content = await readFile(path.join(out, file));
   hash.update(file).update('\0').update(content);
+  if (BUNDLES.has(file)) bundleHashes[file] = createHash('sha256').update(content).digest('hex');
   if (RUNTIME_ONLY.some(re => re.test(file))) {
     // The worker checks these hashes before it stores a pdf.js file.
     if (/\.m?js$/.test(file)) pdfjs[file] = createHash('sha256').update(content).digest('hex'), pdfHash.update(file).update('\0').update(content);
     continue;
   }
   if (file !== 'index.html') precache.push(file);
-  bytes += (await stat(path.join(out, file))).size;
+  bytes += content.length;
 }
 if (!Object.keys(pdfjs).length) throw new Error('vendor/pdfjs is missing');
-hash.update(await readFile(path.join(src, 'sw.js')));
+const swSource = await readFile(path.join(src, 'sw.js'), 'utf8');
+// A direct link need not wait for the core to finish before downloading the requested section.
+// Only the manifest picks the URL. No guessed next page, and no identifiers from the hash leave the browser.
+const sectionHint = `<script>(function(){
+if(location.hash.slice(0,2)!=='#/')return;
+var view=location.hash.split('/')[1];
+Object.values(window.NC_CHUNKS).forEach(function(c){
+ if(c.v.indexOf(view)<0)return;
+ var link=document.createElement('link');
+ link.rel='preload';link.as='script';link.href=c.u;link.integrity=c.i;
+ document.head.appendChild(link)
+})})();</script>`;
+// Route, probe and preload changes can leave the bundle bytes intact, but the page running them is different.
+hash.update(swSource).update(JSON.stringify(CHUNKS)).update(sectionHint);
 const version = hash.digest('hex').slice(0, 12);
-const BUNDLES = new Set(['nc-red.js', 'nc-red.css', ...Object.keys(CHUNKS).map(name => `nc-${name}.js`)]);
 for (let i = 0; i < precache.length; i++) if (BUNDLES.has(precache[i])) precache[i] += `?v=${version}`;
-const views = [...(await readFile(path.join(src, 'app.js'), 'utf8')).match(/VIEWS=new Set\((\[[^\]]*\])\)/)?.[1].matchAll(/'([\w-]+)'/g) || []].map(m => m[1]);
+const views = [...source.get('app.js').match(/VIEWS=new Set\((\[[^\]]*\])\)/)?.[1].matchAll(/'([\w-]+)'/g) || []].map(m => m[1]);
 if (!views.length) throw new Error('VIEWS list not found in app.js; update build.mjs');
 for (const [name, chunk] of Object.entries(CHUNKS)) for (const view of chunk.views) if (!views.includes(view)) throw new Error(`chunk ${name}: ${view} is not a screen of app.js`);
 
-const swSource = await readFile(path.join(src, 'sw.js'), 'utf8');
 const slots = {
   "const VERSION = '__BUILD__';": `const VERSION = ${JSON.stringify(version)};`,
   'const PRECACHE = __PRECACHE__;': `const PRECACHE = ${JSON.stringify(precache)};`,
+  'const BUNDLE_HASHES = {};': `const BUNDLE_HASHES = ${JSON.stringify(bundleHashes)};`,
   'const PDFJS = __PDFJS__;': `const PDFJS = ${JSON.stringify({ version: pdfHash.digest('hex').slice(0, 12), files: pdfjs })};`,
   'const VIEWS = __VIEWS__;': `const VIEWS = ${JSON.stringify(views)};`,
 };
@@ -164,16 +191,23 @@ await writeFile(path.join(out, 'sw.js'), sw);
 // the class nc-css hides anything the app draws (index.html), so that a fast script never shows unstyled content;
 // a timer ends that in any case. Without scripts the <noscript> link loads the stylesheet the plain way.
 const cssUrl = `nc-red.css?v=${version}`;
-const dropGuard = "document.documentElement.classList.remove('nc-css')";
-const cssTags = `<script>var h=document.documentElement;h.classList.add("nc-css");setTimeout(function(){h.classList.remove("nc-css")},15000)</script>`
+const dropGuard = "document.documentElement.classList.remove('nc-css');document.querySelector('body > .nc-skel')?.remove()";
+const cssTags = `<script>var h=document.documentElement;h.classList.add("nc-css");setTimeout(function(){${dropGuard}},15000)</script>`
   + `<link rel="preload" as="style" href="${cssUrl}" onload="this.onload=function(){${dropGuard}};this.rel='stylesheet'" onerror="${dropGuard}">`
   + `<noscript><link rel="stylesheet" href="${cssUrl}"></noscript>`;
-const manifest = Object.fromEntries(Object.entries(CHUNKS).map(([name, chunk]) => [name, { u: `nc-${name}.js?v=${version}`, p: chunk.probe, v: chunk.views }]));
+const manifest = Object.fromEntries(Object.entries(CHUNKS).map(([name, chunk]) => {
+  const file = `nc-${name}.js`;
+  return [name, {
+    u: `${file}?v=${version}`, p: chunk.probe, v: chunk.views,
+    i: 'sha256-' + Buffer.from(bundleHashes[file], 'hex').toString('base64'),
+  }];
+}));
 let first = true;
 const stamped = sourceIndex
   .replace('<html lang="ru">', `<html lang="ru" data-build="${version}">`)
   .replace(STYLE_TAG, () => (first ? (first = false, cssTags) : ''))
-  .replace(SCRIPT_TAG, (tag, file) => (file === 'app.js' ? `<script>window.NC_CHUNKS=${JSON.stringify(manifest)}</script><script src="nc-red.js?v=${version}" defer></script>` : ''));
+  .replace(SCRIPT_TAG, (tag, file) => (file === 'app.js' ? `<script>window.NC_CHUNKS=${JSON.stringify(manifest)}</script>${sectionHint}<script src="nc-red.js?v=${version}" defer></script>` : ''));
+bytes += Buffer.byteLength(stamped) - Buffer.byteLength(sourceIndex);
 await writeFile(path.join(out, 'index.html'), stamped);
 // The worker must store the very URLs the page loads, or a first visit downloads them twice.
 for (const [, url] of stamped.matchAll(/<(?:script|link|img)\b[^>]*?\s(?:src|href)="(?![a-z]+:|#|\/)([^"]+)"/g)) {
@@ -191,8 +225,8 @@ await writeFile(path.join(out, '.nojekyll'), '');
 // without the network (VIEWS).
 await writeFile(path.join(out, '404.html'), `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Night City // RED</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#11110f;color:#e8e6e1;font:16px system-ui,sans-serif}a{color:#ff5a4f}</style></head><body><p><a href="./">Night City // RED</a></p><script>
 (function(){var views=${JSON.stringify(views)},parts=location.pathname.split('/').filter(Boolean),at=-1;
-for(var i=0;i<parts.length;i++)if(views.indexOf(decodeURIComponent(parts[i]))>=0){at=i;break}
-var base=at>=0?parts.slice(0,at):(/\.github\.io$/.test(location.hostname)&&parts.length?parts.slice(0,1):[]);
+for(var i=0;i<parts.length;i++){var name=parts[i];try{name=decodeURIComponent(name)}catch(e){continue}if(views.indexOf(name)>=0){at=i;break}}
+var base=at>=0?parts.slice(0,at):(location.hostname.endsWith('.github.io')&&parts.length?parts.slice(0,1):[]);
 var route=at>=0?'#/'+parts.slice(at).join('/'):location.hash;
 var target='/'+base.join('/')+(base.length?'/':'')+location.search+(location.hash||route);
 document.querySelector('a').href=target;if(target!==location.pathname+location.search+location.hash)location.replace(target)})();
@@ -200,4 +234,4 @@ document.querySelector('a').href=target;if(target!==location.pathname+location.s
 
 const chunkInfo = Object.entries(chunkBundles).map(([name, js]) => `${name} ${(Buffer.byteLength(js) / 1024).toFixed(0)} KiB`).join(', ');
 console.log(`Built ${path.relative(root, out)}/ — version ${version}, ${precache.length} precached files (${(bytes / 1024).toFixed(0)} KiB); `
-  + `core ${coreScripts.length} scripts → nc-red.js ${(coreBytes / 1024).toFixed(0)} KiB (${(coreGzip / 1024).toFixed(0)} KiB gzip), lazy chunks: ${chunkInfo}; ${styles.length} stylesheets bundled.`);
+  + `core ${coreScripts.length} scripts → nc-red.js ${(coreBytes / 1024).toFixed(0)} KiB (${(coreGzip / 1024).toFixed(0)} KiB gzip), lazy chunks: ${chunkInfo}; ${styles.length} stylesheets → nc-red.css ${(Buffer.byteLength(cssBundle) / 1024).toFixed(0)} KiB.`);

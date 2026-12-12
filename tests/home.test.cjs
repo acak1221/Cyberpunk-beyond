@@ -21,6 +21,51 @@ test('model: the last character, the campaign with a turn, the room and the way 
   assert.equal(m.lastView, 'catalog'); assert.equal(m.room.online, true);
 });
 
+test('Home brings back unfinished drafts and prioritises pins even outside the first five', () => {
+  const { H, win } = setup();
+  win.CharList = { pinnedIds: () => ['old', 'v7'] };
+  const characters = Array.from({ length: 7 }, (_, i) => vee({ id: 'v'+(i+1), name: 'V'+(i+1) }));
+  const html = H.render(ctx({state:{characters,campaigns:[]}, drafts:'<div data-draft>draft</div>'}));
+  const rows = html.slice(html.indexOf('home-list'));
+  assert.ok(rows.indexOf('data-id="v7"') >= 0 && rows.indexOf('data-id="v7"') < rows.indexOf('data-id="v1"'));
+  assert.equal((rows.match(/class="home-row"/g)||[]).length,5);
+  assert.match(html,/data-draft/);
+  const welcome = H.render(ctx({state:{characters:[],campaigns:[]}, drafts:'<div data-draft>draft</div>'}));
+  assert.match(welcome,/data-draft/);
+  assert.equal((welcome.match(/<h1/g)||[]).length,1);
+});
+
+test('the next-turn preview follows initiative ties, skips out participants and wraps to a new round', () => {
+  const { H } = setup();
+  const c = job({roster:[
+    { id:'r1', name:'Later', initiative:8, ties:[12] },
+    { id:'r2', name:'Out', initiative:10, out:true },
+    { id:'r3', kind:'pc', characterId:'v1', initiative:8, ties:[13] },
+    { id:'r4', name:'First', initiative:14 }
+  ]});
+  const before=JSON.stringify(c);
+  assert.equal(H.nextActor(c,[vee()]),'Vee');
+  assert.equal(before,JSON.stringify(c));
+  assert.equal(H.nextActor({...c,turnIndex:3},[vee()]),'First');
+  assert.equal(H.nextActor({...c,turnIndex:20},[]),'');
+  assert.equal(H.nextActor(job(),[]),'');
+  assert.equal(H.nextActor({...c,roster:c.roster.map(x=>({...x,out:true}))},[]),'');
+  const html=H.render(ctx({state:{characters:[vee({name:'<b>hidden</b>'})],campaigns:[c]}}));
+  assert.match(html,/&lt;b&gt;hidden&lt;\/b&gt;/); assert.doesNotMatch(html,/<b>hidden/);
+});
+
+test('Home keeps the active and next names, skips out participants and disables advancing an empty fight', () => {
+  const { H }=setup();
+  const c=job({roster:[{id:'r',name:'A',initiative:9,out:true},{id:'b',name:'B',initiative:5,out:true},{id:'c',kind:'pc',characterId:'v1',initiative:3}]});
+  const html=()=>H.render(ctx({state:{characters:[vee()],campaigns:[c]}}));
+  assert.match(html(), /Ход: A · Выбыл/);
+  assert.match(html(), /Далее · Vee/);
+  assert.equal(H.nextActor(c,[],'en'),'Character not found');
+  c.roster[2].out=true;
+  assert.match(html(), /Все участники выбыли/);
+  assert.doesNotMatch(html(), /data-home-next/);
+});
+
 test('model: an unknown last character falls back to the first; nothing at all is a first launch', () => {
   const { H } = setup();
   assert.equal(H.model({ characters: [vee()], campaigns: [], lastChar: 'gone' }).character.id, 'v1');
@@ -187,14 +232,100 @@ test('home.js keeps LF endings, ends like the other modules and has no network o
   assert.doesNotMatch(code, /fetch\(|XMLHttpRequest|localStorage|sessionStorage|indexedDB|WebSocket/);
 });
 
-test('«Next turn» offers «Undo» in the notice, which presses the tracker\'s own previous-turn button', () => {
-  const calls = []; let undo = null, label = '', msg = '';
-  const { H, doc } = setup({
-    campaigns: { select: id => calls.push('select ' + id), selectedId: () => null },
-    app: { getState: () => ({ characters: [], campaigns: [job()] }), setView: v => { calls.push('view ' + v); return true; }, notifyAction: (m, l, f) => { msg = m; label = l; undo = f; } },
-  });
-  const next = doc.el('button'); next.click = () => calls.push('next'); doc.queries['[data-campaign-action="next"]'] = next;
-  const prev = doc.el('button'); prev.click = () => calls.push('prev'); doc.queries['[data-campaign-action="prev"]'] = prev;
-  H.nextTurn('k1'); assert.equal(msg, 'Ход передан.'); assert.equal(label, 'Вернуть'); calls.length = 0;
-  undo(); eq(calls, ['select k1', 'view campaigns', 'prev']); assert.equal(doc.activeElement, next, 'the focus stays on a tracker button');
+// Exercise the real Home → tracker click, save and undo with one shared document and archive.
+function tracker(c=job(),clocks=[]){
+  const {win,doc}=load(['gm-extras.js','clock-triggers.js','campaigns.js','city-map.js','home.js'],{globals:{TextEncoder}});
+  const state={view:'overview',campaigns:[c],characters:[],gmExtras:{clocks}}, notices=[],actions=[];
+  const C=win.Campaigns,H=win.Home,next=doc.el('button');
+  let saves=0;
+  const context={...state,lang:'ru',isCurrent:x=>state.view==='campaigns'&&state.campaigns.includes(x),save:()=>saves++,render(){}};
+  next.dataset.campaignAction='next';
+  next.closest=selector=>selector==='[data-campaign-action]'?next:null;
+  next.click=()=>C.handle({type:'click',target:next},context);
+  win.App={getState:()=>state,lang:()=>context.lang,notify:s=>notices.push(s),notifyAction:(message,label,undo)=>actions.push({message,label,undo}),
+    setView(v){state.view=v;doc.queries['[data-campaign-action="next"]']=win.CityMap.isOpen(c.id)?null:next}};
+  return {state,c,C,H,win,doc,context,next,notices,actions,saves:()=>saves,advance:()=>H.nextTurn(c.id)};
+}
+
+test('the tracker shortcuts leave the right city map and bring the focus back to the turn button',()=>{
+  const h=tracker(),map=h.win.CityMap;
+  map._test.setOpen(h.c.id);h.H.openCampaign(h.c.id);
+  assert.equal(map.isOpen(h.c.id),false);
+  map._test.setOpen(h.c.id);h.advance();
+  assert.equal(map.isOpen(h.c.id),false);
+  assert.equal(h.actions[0].message,'Ход передан.');assert.equal(h.actions[0].label,'Вернуть');
+  assert.equal(h.c.round,3);h.actions[0].undo();
+  assert.equal(h.c.round,2);assert.equal(h.doc.activeElement,h.next);
+  assert.equal('journal' in h.c,false);
+  assert.equal(h.saves(),2);
+});
+
+test('Home undo restores an eliminated starting participant and a consumed hold in any round',()=>{
+  for(const round of [1,2]){
+    const h=tracker(job({round,roster:[{id:'x',out:true,initiative:8},{id:'y',held:true,initiative:7},{id:'z',initiative:4}]}));
+    h.advance();
+    assert.equal(h.c.turnIndex,1);assert.equal(h.c.roster[1].held,undefined);
+    h.c.roster[2].hp=7;h.c.notes='Keep';
+    h.actions[0].undo();
+    assert.equal(h.c.turnIndex,0);assert.equal(h.c.round,round);assert.equal(h.c.roster[1].held,true);
+    assert.equal(h.c.notes,'Keep');assert.equal(h.c.roster[2].hp,7);
+    assert.equal('journal' in h.c,false);
+  }
+});
+
+const clock=(camp='k1')=>({id:'clock-'+camp,name:'Storm',size:4,filled:1,tick:{camp,hist:[2]}});
+test('undo across a round restores the oldest journal line, the linked clock and the exact eliminated slot',()=>{
+  const journal=Array.from({length:300},(_,i)=>({id:'j'+i,at:300-i,text:'entry '+i,auto:false}));
+  const h=tracker(job({journal,turnIndex:2,roster:[{id:'a',initiative:6,held:true},{id:'b',initiative:4},{id:'c',out:true,initiative:2}]}),[clock(),clock('another')]);
+  const original=JSON.stringify(h.c);
+  h.advance();
+  assert.equal(h.c.round,3);assert.equal(h.c.turnIndex,0);assert.equal(h.c.journal.length,300);
+  assert.match(h.actions[0].message,/Storm/);
+  assert.equal(h.state.gmExtras.clocks[0].filled,2);
+  h.state.gmExtras.clocks[1].filled=4;h.context.lang='en';h.actions[0].undo();
+  assert.equal(JSON.stringify(h.c),original);
+  const [linked,other]=h.state.gmExtras.clocks;
+  assert.equal(linked.filled,1);eq(linked.tick.hist,[2]);assert.equal(other.filled,4);
+});
+
+test('a delayed Home undo refuses a later move, a changed roster, journal, linked clock or scope',()=>{
+  for(const change of [
+    h=>h.next.click(),h=>h.c.roster[0].held=true,h=>h.c.roster[0].initiative++,
+    h=>h.c.journal[0].text='Another entry',h=>h.state.gmExtras.clocks[0].filled++,
+    h=>h.C.select('another'),h=>h.state.campaigns[0]={...h.c},h=>h.C.setScope('another'),
+  ]){
+    const h=tracker(job(),[clock()]);h.advance();change(h);
+    const before=JSON.stringify(h.state),saves=h.saves();
+    h.actions[0].undo();
+    assert.equal(JSON.stringify(h.state),before);assert.equal(h.saves(),saves);
+    assert.match(h.notices.at(-1),/Очередь изменилась/);
+  }
+});
+
+test('a no-op never offers to undo an older turn',()=>{
+  const h=tracker(job({roster:[{id:'a',out:true}]}));
+  h.C.select(h.c.id);
+  const html=h.C.render(h.state.campaigns,[],'ru');
+  assert.match(html,/data-campaign-action="next" disabled/);
+  assert.match(html,/data-campaign-action="prev" disabled/);
+  h.advance();assert.equal(h.actions.length,0);assert.equal(h.saves(),0);
+  h.c.roster[0].out=false;h.context.isCurrent=()=>false;
+  h.advance();assert.equal(h.actions.length,0);assert.equal(h.saves(),0);
+});
+
+test('an invalid slot opens safely and advancing begins with the first available participant',()=>{
+  const h=tracker(job({turnIndex:99,roster:[{id:'x',out:true,initiative:9},{id:'y',initiative:8}]}));
+  h.C.select(h.c.id);
+  assert.doesNotThrow(()=>h.C.render(h.state.campaigns,[],'en'));
+  h.advance();
+  assert.equal(h.c.turnIndex,1);assert.equal(h.c.round,2);
+});
+
+test('an undo never rewinds a linked clock whose previous combat history cannot be reconstructed',()=>{
+  const old=clock();old.tick.hist=[2,3];
+  const h=tracker(job(),[old]);h.advance();
+  const after=JSON.stringify(h.state);
+  h.actions[0].undo();
+  assert.equal(JSON.stringify(h.state),after);
+  assert.match(h.notices.at(-1),/Очередь изменилась/);
 });

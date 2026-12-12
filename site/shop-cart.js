@@ -16,7 +16,8 @@
   // Carts of the other characters (parked while someone else shops) and who the live cart belongs to.
   const PARK_KEY = 'nightcity-red-carts-v1', OWNER_KEY = 'nightcity-red-cart-owner-v1';
   const MAX_LINES = 50, MAX_QTY = 50;
-  const MODES = ['cash', 'gearBudget', 'fashionBudget'];
+  const BUDGETS = ['cash', 'gearBudget', 'fashionBudget'];
+  const MODES = [...BUDGETS, 'split'];
   const RICH = Number.MAX_SAFE_INTEGER;
   // A price typed on a line and the cart-wide percentage are the player's own numbers, not rules: both are clamped.
   const MAX_PRICE = 100000000, ADJUST_MIN = -100, ADJUST_MAX = 300;
@@ -24,6 +25,9 @@
 
   const S = {
     ru: {
+      split: 'Разделить оплату', shared: 'Несколько бюджетов', splitHelp: 'Сначала расходуется бюджет на одежду и модные импланты. Остальное оплачивается из бюджета на снаряжение, затем из кошелька.',
+      splitDone: n => `Покупка на ${fmt(n)} eb добавлена на лист.`, splitTitle: 'Разбивка оплаты', splitLeft: 'Остаток',
+      splitShort: n => `Не хватает ${fmt(n)} eb с учётом ограничений бюджетов.`,
       cash: 'Деньги', gearBudget: 'Стартовое снаряжение', fashionBudget: 'Стартовая одежда',
       buyer: 'Покупает', chooseBuyer: 'Выберите персонажа', noBuyerHint: 'Выберите, кто покупает, — здесь появятся его деньги.',
       cart: 'Корзина', cartEmpty: 'Корзина пуста', cartBar: (n, sum) => `Корзина: ${n} · ${fmt(sum)} eb`,
@@ -60,6 +64,9 @@
       adjustNote: (pct, list) => `${pct > 0 ? 'Наценка' : 'Скидка'} ${Math.abs(pct)}%: без неё ${fmt(list)} eb`
     },
     en: {
+      split: 'Split payment', shared: 'Multiple budgets', splitHelp: 'Fashion and Fashionware use the fashion budget first. The rest comes from starting gear, then cash.',
+      splitDone: n => `Purchase of ${fmt(n)} eb added to the sheet.`, splitTitle: 'Payment breakdown', splitLeft: 'Balance',
+      splitShort: n => `Short by ${fmt(n)} eb after budget restrictions.`,
       cash: 'Cash', gearBudget: 'Starting gear', fashionBudget: 'Starting fashion',
       buyer: 'Buyer', chooseBuyer: 'Choose a character', noBuyerHint: 'Choose who is buying to see their money here.',
       cart: 'Cart', cartEmpty: 'Cart is empty', cartBar: (n, sum) => `Cart: ${n} · ${fmt(sum)} eb`,
@@ -235,7 +242,22 @@
   // The three budgets of a character; null where the sheet holds no usable number.
   function budgets(c) {
     const x = c && c.extra && typeof c.extra === 'object' && !Array.isArray(c.extra) ? c.extra : null;
-    return Object.fromEntries(MODES.map(m => [m, isMoney(x?.[m]) ? x[m] : null]));
+    return Object.fromEntries(BUDGETS.map(m => [m, isMoney(x?.[m]) ? x[m] : null]));
+  }
+
+  // The only restricted source is fashion. Spending it first on each eligible line
+  // leaves the same unrestricted total regardless of the order of the cart.
+  function allocate(amount, balances, sources) {
+    const paidFrom = {};
+    for (const source of sources) {
+      const debit = Math.min(amount, balances[source] ?? 0);
+      if (debit > 0) {
+        paidFrom[source] = debit;
+        balances[source] -= debit;
+        amount -= debit;
+      }
+    }
+    return { paidFrom, short: amount };
   }
 
   // Prices the whole cart for one buyer without touching anyone. Lines are taken in order: each one sees the
@@ -244,7 +266,11 @@
   function plan(c, cart, catalog, lang) {
     const ET = tools(), mode = MODES.includes(cart?.mode) ? cart.mode : 'cash';
     const x = c && c.extra && typeof c.extra === 'object' && !Array.isArray(c.extra) ? c.extra : null;
-    const funds = x ? x[mode] : undefined, fundsOk = isMoney(funds);
+    const split = mode === 'split', before = budgets(c), after = { ...before };
+    const funds = split && BUDGETS.some(m => before[m] != null)
+      ? BUDGETS.reduce((n, m) => n + (before[m] ?? 0), 0) : before[mode];
+    const fundsOk = isMoney(funds);
+    let short = 0;
     let items = Array.isArray(x?.items) ? x.items.length : 0, weapons = Array.isArray(x?.weapons) ? x.weapons.length : 0;
     let total = 0, count = 0, listSum = 0;
     const adjust = adjustOf(cart), blockers = [];
@@ -253,7 +279,8 @@
       const out = { key, itemId: line.itemId, item, name: itemName(item || { id: line.itemId }, lang), quantity: line.quantity, ammoType: line.ammoType || '', skillChipType: line.skillChipType || '', ok: false, reason: '', message: '', unitPrice: null, total: null, notes: [], quality: line.quality || '', priceOverride: isMoney(line.priceOverride) ? line.priceOverride : null, adjust };
       count += line.quantity;
       if (!item) { out.reason = 'gone'; out.message = t(lang, 'gone'); return out; }
-      const q = ET?.quote ? ET.quote(richStage(mode, items, weapons), item, mode, lang, { quantity: line.quantity, ammoType: line.ammoType || undefined, skillChipType: line.skillChipType || undefined }) : { ok: false, reason: 'purchaseFail', message: t(lang, 'failed') };
+      const source = split ? 'cash' : mode;
+      const q = ET?.quote ? ET.quote(richStage(source, items, weapons), item, source, lang, { quantity: line.quantity, ammoType: line.ammoType || undefined, skillChipType: line.skillChipType || undefined }) : { ok: false, reason: 'purchaseFail', message: t(lang, 'failed') };
       if (!q.ok) {
         out.reason = q.reason; out.message = q.message;
         if (isMoney(item.price) && !['ammoManual', 'ammoUnsupported', 'skillChipManual', 'skillChipUnsupported'].includes(q.reason)) out.unitPrice = item.price;
@@ -272,7 +299,15 @@
       if (q.skillChipLabel) { out.variant = q.skillChipLabel; out.notes.push(t(lang, 'chipNote')); }
       if (item.priceUnit?.en === 'per room') out.notes.push(t(lang, 'roomsNote', q.quantity));
       if (item.category === 'cyberware') { out.humanityLoss = item.stats?.humanityLoss ?? null; out.installation = item.stats?.installation ?? null; if (out.humanityLoss != null) out.notes.push(t(lang, 'cyberNote', out.humanityLoss, out.installation)); }
-      if (fundsOk && total > funds) { out.reason = 'noFunds'; out.message = t(lang, 'lineShort'); return out; }
+      if (split) {
+        const sources = ET.isFashion(item) ? ['fashionBudget', 'gearBudget', 'cash'] : ['gearBudget', 'cash'];
+        const part = allocate(out.total, after, sources);
+        out.paidFrom = part.paidFrom;
+        const parts = Object.entries(out.paidFrom).map(([m, n]) => t(lang, m) + ' ' + fmt(n) + ' eb');
+        if (parts.length) out.notes.push(parts.join(' + '));
+        short += part.short;
+        if (part.short) { out.reason = 'noFunds'; out.message = t(lang, 'splitShort', part.short); return out; }
+      } else if (fundsOk && total > funds) { out.reason = 'noFunds'; out.message = t(lang, 'lineShort'); return out; }
       out.ok = true;
       return out;
     });
@@ -281,19 +316,21 @@
     else if (!fundsOk) blockers.push({ reason: 'badFunds', message: t(lang, 'badFunds') });
     const priced = lines.every(l => l.total != null);
     const bad = lines.find(l => !l.ok && l.reason !== 'noFunds') || lines.find(l => !l.ok);
-    const remaining = fundsOk ? funds - total : null;
+    const remaining = fundsOk ? (short ? -short : funds - total) : null;
+    const spent = split ? Object.fromEntries(BUDGETS.map(m => [m, before[m] - after[m]])) : { [mode]: total };
     // One sentence for the whole cart: a broken line is named; a shortage is given as the full missing sum.
-    if (bad) blockers.push({ reason: bad.reason, message: bad.reason === 'noFunds' ? t(lang, 'shortBy', -remaining) : bad.name + ': ' + bad.message, key: bad.key });
+    if (bad) blockers.push({ reason: bad.reason, message: bad.reason === 'noFunds' ? t(lang, split ? 'splitShort' : 'shortBy', -remaining) : bad.name + ': ' + bad.message, key: bad.key });
     return {
       ok: !blockers.length, mode, buyerId: c?.id ?? null, available: fundsOk ? funds : null, total, adjust, listTotal: listSum, remaining, count, priced, lines, blockers,
       // What the buyer was shown. Checkout refuses to pay if a fresh plan no longer matches it.
-      signature: JSON.stringify([c?.id ?? null, mode, fundsOk ? funds : null, total, lines.map(l => [l.key, l.quantity, l.unitPrice, l.total, l.ok]), adjust])
+      spent, ...(split ? { before, after } : {}),
+      signature: JSON.stringify([c?.id ?? null, mode, split ? before : funds, total, lines.map(l => [l.key, l.quantity, l.unitPrice, l.total, l.ok, l.paidFrom]), adjust])
     };
   }
 
   // Can this source pay the whole cart: it holds enough and takes every line (the fashion budget only takes fashion).
   function covers(c, cart, catalog, mode) {
-    const p = plan(c, { mode, lines: cart?.lines || [] }, catalog, 'en');
+    const p = plan(c, { ...cart, mode }, catalog, 'en');
     return p.available != null && p.remaining >= 0 && !p.lines.some(l => l.reason === 'badBudget' || l.reason === 'noFunds');
   }
   // The source a buyer pays from unless they choose another. Starting budgets go first while they hold money
@@ -303,6 +340,7 @@
     if (!c) return 'cash';
     const b = budgets(c), lines = cart?.lines || [];
     const order = [...(lines.length && b.fashionBudget > 0 ? ['fashionBudget'] : []), ...(b.gearBudget > 0 ? ['gearBudget'] : []), 'cash'];
+    if (lines.length && BUDGETS.filter(m => b[m] > 0).length > 1) order.push('split');
     return order.find(m => covers(c, cart, catalog, m)) || ((b.gearBudget ?? 0) > (b.cash ?? 0) ? 'gearBudget' : 'cash');
   }
   // Another source that can pay a cart the chosen one cannot; '' when there is none or no need.
@@ -314,6 +352,8 @@
 
   // The records a line made: the chosen quality goes onto a weapon, and a price that is not the catalog price is what the record remembers.
   function settleRecords(stage, made, line, expected) {
+    const left = { ...expected.paidFrom };
+    let index = 0;
     for (const m of made || []) {
       const kind = m.kind === 'weapon' ? 'weapons' : 'items', rec = (Array.isArray(stage.extra[kind]) ? stage.extra[kind] : []).find(r => r && r.id === m.id);
       if (!rec) continue;
@@ -321,7 +361,20 @@
       const p = rec.purchase;
       if (!p || typeof p !== 'object') continue;
       if (expected.quality) p.quality = expected.quality;
-      if (expected.total !== expected.baseTotal) { const each = Math.round(expected.total / Math.max(1, line.quantity)); p.unitPrice = each; p.total = kind === 'items' ? expected.total : each; }
+      // Multiple individual records must add up to the line total even after percentage rounding.
+      if (expected.total !== expected.baseTotal) {
+        const each = Math.floor(expected.total / line.quantity) + (index < expected.total % line.quantity ? 1 : 0);
+        p.unitPrice = kind === 'items' ? Math.round(expected.total / line.quantity) : each;
+        p.total = kind === 'items' ? expected.total : each;
+      }
+      if (expected.paidFrom && p.total) {
+        const { paidFrom } = allocate(p.total, left, Object.keys(left));
+        // Keep a real budget in mode: existing sheets use it to distinguish creation purchases.
+        // Any contribution from a starting budget keeps the creation-time installation default.
+        p.mode = Object.keys(paidFrom)[0];
+        if (Object.keys(paidFrom).length > 1) p.paidFrom = paidFrom;
+      }
+      index++;
     }
   }
 
@@ -340,12 +393,13 @@
     try { stage = { ...c, extra: JSON.parse(JSON.stringify(c.extra)) }; } catch { return fail('purchaseFail'); }
     const created = [], bought = [];
     // The lines are priced by the plan, not by the purchase: the staged money is only a stand-in and is settled once, below.
+    const source = fresh.mode === 'split' ? 'cash' : fresh.mode;
     let baseSum = 0;
-    stage.extra[fresh.mode] = RICH;
+    stage.extra[source] = RICH;
     for (let i = 0; i < cart.lines.length; i++) {
       const line = cart.lines[i], expected = fresh.lines[i];
       let r;
-      try { r = ET.purchase(stage, expected.item, fresh.mode, lang, { quantity: line.quantity, ammoType: line.ammoType || undefined, skillChipType: line.skillChipType || undefined, confirmed: true }); } catch { r = null; }
+      try { r = ET.purchase(stage, expected.item, source, lang, { quantity: line.quantity, ammoType: line.ammoType || undefined, skillChipType: line.skillChipType || undefined, confirmed: true }); } catch { r = null; }
       if (!r?.ok) return fail(r?.reason || 'purchaseFail', expected.name + ': ' + (r?.message || t(lang, 'failed')), expected.key);
       if (r.quote.total !== expected.baseTotal) return fail('stale', t(lang, 'stale'), expected.key);
       baseSum += r.quote.total;
@@ -353,15 +407,24 @@
       created.push(...r.created);
       bought.push({ key: expected.key, itemId: expected.itemId, name: expected.name, variant: expected.variant || '', quantity: line.quantity, total: expected.total });
     }
-    if (stage.extra[fresh.mode] !== RICH - baseSum) return fail('stale', t(lang, 'stale'));
-    stage.extra[fresh.mode] = fresh.remaining;
+    if (stage.extra[source] !== RICH - baseSum) return fail('stale', t(lang, 'stale'));
+    if (fresh.mode === 'split') {
+      for (const m of BUDGETS) {
+        if (fresh.after[m] != null) stage.extra[m] = fresh.after[m];
+        else if (Object.hasOwn(c.extra, m)) stage.extra[m] = c.extra[m];
+        else delete stage.extra[m];
+      }
+    } else stage.extra[source] = fresh.remaining;
     // Cash spent in the shop goes into the wallet ledger, so the sheet can show where the money went.
-    if (fresh.mode === 'cash' && fresh.total > 0 && window.Wallet?.spend) {
-      const logged = window.Wallet.spend({ extra: { ...stage.extra, cash: fresh.available } }, fresh.total, t(lang, 'logNote', bought.map(x => x.name + (x.quantity > 1 ? ' ×' + x.quantity : '')).join(', ')));
-      if (logged.ok && logged.balance === fresh.remaining) stage.extra = logged.extra;
+    if (fresh.spent.cash > 0 && window.Wallet?.spend) {
+      const paid = bought.filter((_, i) => fresh.mode === 'cash' || fresh.lines[i].paidFrom.cash);
+      const logged = window.Wallet.spend({ extra: { ...stage.extra, cash: c.extra.cash } }, fresh.spent.cash, t(lang, 'logNote', paid.map(x => x.name + (x.quantity > 1 ? ' ×' + x.quantity : '')).join(', ')));
+      if (!logged.ok || logged.balance !== stage.extra.cash) return fail('purchaseFail');
+      stage.extra = logged.extra;
     }
     c.extra = stage.extra;
-    return { ok: true, dirty: true, mode: fresh.mode, total: fresh.total, available: fresh.available, remaining: fresh.remaining, created, bought };
+    return { ok: true, dirty: true, mode: fresh.mode, total: fresh.total, available: fresh.available, remaining: fresh.remaining, created, bought,
+      ...(fresh.mode === 'split' ? { spent: fresh.spent, before: fresh.before, after: fresh.after } : {}) };
   }
 
   // ---------- 2. HTML builders ----------
@@ -373,15 +436,16 @@
     const b = budgets(c);
     // Starting budgets are noise once they are spent or closed; cash and the budget being paid from always show.
     // Each one is a button: pressing it makes that source the one the cart is paid from.
-    const chips = MODES.filter(m => m === 'cash' || m === p.mode || (b[m] ?? 0) > 0).map(m => `<button type="button" data-action="cart-mode" data-mode="${m}" aria-pressed="${m === p.mode}" title="${esc(t(lang, m === p.mode ? 'paying' : 'payHere'))}" class="shop-chip${m === p.mode ? ' is-paying' : ''}"><span class="shop-chip-name">${esc(t(lang, m))}</span> <b>${b[m] == null ? esc(t(lang, 'notSet')) : fmt(b[m]) + ' eb'}</b>${m === p.mode ? `<span class="sr-only"> — ${esc(t(lang, 'paying'))}</span>` : ''}</button>`).join('');
+    const chips = BUDGETS.filter(m => m === 'cash' || m === p.mode || (b[m] ?? 0) > 0).map(m => `<button type="button" data-action="cart-mode" data-mode="${m}" aria-pressed="${m === p.mode}" title="${esc(t(lang, m === p.mode ? 'paying' : 'payHere'))}" class="shop-chip${m === p.mode ? ' is-paying' : ''}"><span class="shop-chip-name">${esc(t(lang, m))}</span> <b>${b[m] == null ? esc(t(lang, 'notSet')) : fmt(b[m]) + ' eb'}</b>${m === p.mode ? `<span class="sr-only"> — ${esc(t(lang, 'paying'))}</span>` : ''}</button>`).join('');
     // No money at all, or not enough for the cart: the wallet opens right here (money.js), no trip to the sheet.
-    const broke = MODES.every(m => !(b[m] > 0)), lacking = p.lines.length > 0 && p.remaining != null && p.remaining < 0;
+    const broke = BUDGETS.every(m => !(b[m] > 0)), lacking = p.lines.length > 0 && p.remaining != null && p.remaining < 0;
     const wallet = window.Money && (broke || lacking) ? `<button type="button" class="shop-chip shop-add-money" data-money-open="${esc(c.id)}" aria-haspopup="dialog">${esc(t(lang, broke ? 'setMoney' : 'addMoney'))}</button>` : '';
     let after = '';
     if (p.lines.length && p.remaining != null) after = p.remaining < 0
       ? `<span class="shop-after is-short">${esc(t(lang, 'short'))} <b>${fmt(-p.remaining)} eb</b></span>`
       : `<span class="shop-after">${esc(t(lang, 'remains'))} <b>${fmt(p.remaining)} eb</b></span>`;
-    return chips + after + wallet;
+    const split = p.mode === 'split' ? `<span class="shop-chip is-paying shop-split-label">${esc(t(lang, 'shared'))}</span>` : '';
+    return chips + split + after + wallet;
   }
   const toggleText = (lang, p) => (p.lines.length ? t(lang, 'cartBar', p.count, p.total) : t(lang, 'cartEmpty'));
 
@@ -402,13 +466,25 @@
   }
   function modeHTML(lang, c, p) {
     const b = budgets(c);
-    return `<label class="field shop-mode">${esc(t(lang, 'payFrom'))}<select id="catalog-mode">${MODES.filter(m => !c || m === 'cash' || m === p.mode || (b[m] ?? 0) > 0).map(m => `<option value="${m}"${m === p.mode ? ' selected' : ''}>${esc(t(lang, m))}${c ? ' — ' + (b[m] == null ? esc(t(lang, 'notSet')) : fmt(b[m]) + ' eb') : ''}</option>`).join('')}</select></label>`;
+    const canSplit = p.mode === 'split' || BUDGETS.some(m => m !== 'cash' && b[m] > 0);
+    const split = canSplit ? `<option value="split"${p.mode === 'split' ? ' selected' : ''}>${esc(t(lang, 'split'))}</option>` : '';
+    const hint = p.mode === 'split' ? `<small>${esc(t(lang, 'splitHelp'))}</small>` : '';
+    return `<label class="field shop-mode">${esc(t(lang, 'payFrom'))}<select id="catalog-mode">${BUDGETS.filter(m => !c || m === 'cash' || m === p.mode || (b[m] ?? 0) > 0).map(m => `<option value="${m}"${m === p.mode ? ' selected' : ''}>${esc(t(lang, m))}${c ? ' — ' + (b[m] == null ? esc(t(lang, 'notSet')) : fmt(b[m]) + ' eb') : ''}</option>`).join('')}${split}</select>${hint}</label>`;
+  }
+  function breakdown(lang, p) {
+    if (p.mode !== 'split') return '';
+    const rows = BUDGETS.filter(m => p.spent[m] || p.before[m] > 0).map(m =>
+      `<div><dt>${esc(t(lang, m))}</dt><dd><strong>−${fmt(p.spent[m])} eb</strong> · ${esc(t(lang, 'splitLeft'))} ${fmt(p.after[m])} eb</dd></div>`);
+    return `<section class="shop-breakdown" data-cart-breakdown aria-label="${esc(t(lang, 'splitTitle'))}"><b>${esc(t(lang, 'splitTitle'))}</b><dl>${rows.join('')}</dl></section>`;
+  }
+  function doneText(lang, r) {
+    return r.mode === 'split' ? t(lang, 'splitDone', r.total) : t(lang, 'done', r.bought.length, r.total, t(lang, r.mode), r.remaining);
   }
   function totalsHTML(lang, p) {
-    const left = p.remaining == null ? '' : `<span>${esc(t(lang, 'was'))}: <b>${fmt(p.available)} eb</b></span><span class="${p.remaining < 0 ? 'is-short' : ''}">${esc(t(lang, p.remaining < 0 ? 'short' : 'remains'))}: <b>${fmt(Math.abs(p.remaining))} eb</b></span>`;
+    const left = p.remaining == null || p.mode === 'split' ? '' : `<span>${esc(t(lang, 'was'))}: <b>${fmt(p.available)} eb</b></span><span class="${p.remaining < 0 ? 'is-short' : ''}">${esc(t(lang, p.remaining < 0 ? 'short' : 'remains'))}: <b>${fmt(Math.abs(p.remaining))} eb</b></span>`;
     const note = p.adjust ? `<span class="shop-adjust-note" data-adjust-note>${esc(t(lang, 'adjustNote', p.adjust, p.listTotal))}</span>` : '';
     const field = `<label class="field shop-adjust"><span>${esc(t(lang, 'adjust'))}</span><input type="number" inputmode="numeric" min="${ADJUST_MIN}" max="${ADJUST_MAX}" step="1" value="${p.adjust || 0}" data-cart-adjust aria-describedby="shop-adjust-hint"><small id="shop-adjust-hint">${esc(t(lang, 'adjustHint'))}</small></label>`;
-    return `<p class="shop-total"><span>${esc(t(lang, 'total'))}: <b>${fmt(p.total)} eb</b></span>${note}${left}</p>${field}`;
+    return `<p class="shop-total"><span>${esc(t(lang, 'total'))}: <b>${fmt(p.total)} eb</b></span>${note}${left}</p>${breakdown(lang, p)}${field}`;
   }
 
   // Inner HTML of the cart panel: the receipt of the last purchase, the review step, or the editable cart.
@@ -417,13 +493,13 @@
     const head = title => `<div class="shop-cart-head"><h2 id="shop-cart-title" tabindex="-1">${esc(title)}</h2><button type="button" class="btn ghost shop-close" data-action="cart-close" aria-label="${esc(t(lang, 'closeCart'))}">${esc(t(lang, 'close'))}</button></div>`;
     if (view.receipt) {
       const r = view.receipt;
-      return head(t(lang, 'receipt')) + `<p class="shop-done">${esc(t(lang, 'done', r.bought.length, r.total, t(lang, r.mode), r.remaining))}</p><ul class="shop-review-list">${r.bought.map(x => `<li><span>${esc(x.name)}${x.variant ? ' · ' + esc(x.variant) : ''} × ${x.quantity}</span><b>${fmt(x.total)} eb</b></li>`).join('')}</ul>${window.GearFlow?.receiptHTML?.(r.armor) || ''}<div class="shop-actions"><button type="button" class="btn ghost" data-action="cart-close">${esc(t(lang, 'keepShopping'))}</button><button type="button" class="btn primary" data-action="cart-open-sheet" data-id="${esc(r.buyerId)}">${esc(t(lang, 'openSheet', r.buyerName))}</button></div>`;
+      return head(t(lang, 'receipt')) + `<p class="shop-done">${esc(doneText(lang, r))}</p>${breakdown(lang, r)}<ul class="shop-review-list">${r.bought.map(x => `<li><span>${esc(x.name)}${x.variant ? ' · ' + esc(x.variant) : ''} × ${x.quantity}</span><b>${fmt(x.total)} eb</b></li>`).join('')}</ul>${window.GearFlow?.receiptHTML?.(r.armor) || ''}<div class="shop-actions"><button type="button" class="btn ghost" data-action="cart-close">${esc(t(lang, 'keepShopping'))}</button><button type="button" class="btn primary" data-action="cart-open-sheet" data-id="${esc(r.buyerId)}">${esc(t(lang, 'openSheet', r.buyerName))}</button></div>`;
     }
     if (!p.lines.length) return head(t(lang, 'cart')) + `<p class="shop-empty">${esc(t(lang, 'emptyHelp'))}</p>` + modeHTML(lang, c, p);
     if (view.review && p.ok) {
-      return head(t(lang, 'review')) + `<p class="shop-review-buyer">${esc(t(lang, 'reviewFor'))}: <b>${esc(buyerName)}</b></p><ol class="shop-review-list">${p.lines.map(l => `<li><span>${esc(l.name)}${l.variant ? ' · ' + esc(l.variant) : ''} × ${l.quantity}${l.notes.map(n => `<small>${esc(n)}</small>`).join('')}</span><b>${fmt(l.total)} eb</b></li>`).join('')}</ol><p class="shop-pay">${esc(t(lang, 'paySummary', p.total, t(lang, p.mode), p.available, p.remaining))}</p>${p.adjust ? `<p class="shop-line-note">${esc(t(lang, 'adjustNote', p.adjust, p.listTotal))}</p>` : ''}<p class="shop-line-note">${esc(t(lang, 'reviewNote'))}</p><div class="shop-actions"><button type="button" class="btn ghost" data-action="cart-back">${esc(t(lang, 'back'))}</button><button type="button" class="btn primary" data-action="cart-pay">${esc(t(lang, 'pay', p.total))}</button></div>`;
+      return head(t(lang, 'review')) + `<p class="shop-review-buyer">${esc(t(lang, 'reviewFor'))}: <b>${esc(buyerName)}</b></p><ol class="shop-review-list">${p.lines.map(l => `<li><span>${esc(l.name)}${l.variant ? ' · ' + esc(l.variant) : ''} × ${l.quantity}${l.notes.map(n => `<small>${esc(n)}</small>`).join('')}</span><b>${fmt(l.total)} eb</b></li>`).join('')}</ol>${p.mode === 'split' ? breakdown(lang, p) : `<p class="shop-pay">${esc(t(lang, 'paySummary', p.total, t(lang, p.mode), p.available, p.remaining))}</p>`}${p.adjust ? `<p class="shop-line-note">${esc(t(lang, 'adjustNote', p.adjust, p.listTotal))}</p>` : ''}<p class="shop-line-note">${esc(t(lang, 'reviewNote'))}</p><div class="shop-actions"><button type="button" class="btn ghost" data-action="cart-back">${esc(t(lang, 'back'))}</button><button type="button" class="btn primary" data-action="cart-pay">${esc(t(lang, 'pay', p.total))}</button></div>`;
     }
-    const offer = view.alt && c ? `<button type="button" class="btn primary shop-switch" data-action="cart-mode" data-mode="${esc(view.alt)}">${esc(t(lang, 'switchTo', t(lang, view.alt), budgets(c)[view.alt]))}</button>` : '';
+    const offer = view.alt === 'split' ? `<button type="button" class="btn primary shop-switch" data-action="cart-mode" data-mode="split">${esc(t(lang,'split'))}</button>` : view.alt && c ? `<button type="button" class="btn primary shop-switch" data-action="cart-mode" data-mode="${esc(view.alt)}">${esc(t(lang, 'switchTo', t(lang, view.alt), budgets(c)[view.alt]))}</button>` : '';
     const blocker = p.blockers[0] ? `<p class="shop-blocker" id="shop-blocker">${esc(t(lang, 'blocked'))}: ${esc(p.blockers[0].message)}</p>${offer}` : '';
     return head(t(lang, 'cart')) + modeHTML(lang, c, p) + `<ul class="shop-lines">${p.lines.map(l => lineHTML(lang, l)).join('')}</ul>` + totalsHTML(lang, p) + blocker + `<div class="shop-actions"><button type="button" class="btn ghost" data-action="cart-clear">${esc(t(lang, 'clear'))}</button><button type="button" class="btn primary" data-action="cart-review"${blocker ? ' aria-describedby="shop-blocker"' : ''}>${esc(t(lang, 'buyAll'))}</button></div>`;
   }
@@ -482,9 +558,10 @@
     let manual = null;
     // Settles what the cart is paid from for the buyer on screen: their own choice while it is usable, else the default.
     function tune() {
-      const c = buyer();
-      if (manual && !(c && manual.id === c.id && (manual.mode === 'cash' || (budgets(c)[manual.mode] ?? 0) > 0))) manual = null;
-      const next = manual ? manual.mode : pickMode(c, cart, host.catalog());
+      const c = buyer(), b = budgets(c), starting = b.gearBudget > 0 || b.fashionBudget > 0;
+      if (manual && !(c && manual.id === c.id && (manual.mode === 'cash' || (manual.mode === 'split' ? starting : b[manual.mode] > 0)))) manual = null;
+      const wasSplit = starting && cart.mode === 'split' && cart.lines.length;
+      const next = manual?.mode || (wasSplit ? 'split' : pickMode(c, cart, host.catalog()));
       if (next === cart.mode) return false;
       cart.mode = next; review = null;
       return true;
@@ -592,7 +669,7 @@
       receipt = { ...r, buyerId: token.c.id, buyerName: host.nameOf(token.c) };
       host.save();
       open = true; paint();
-      host.notify(t(lang, 'done', r.bought.length, r.total, t(lang, r.mode), r.remaining));
+      host.notify(doneText(lang, r));
       focus('#shop-cart-title');
     }
 

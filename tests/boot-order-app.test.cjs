@@ -46,6 +46,22 @@ test('a scope that arrives after the first render redraws the scope-dependent bl
  assert.deepEqual(blocks(h.app.innerHTML),{damage:true,drugs:true,injuries:true});
 });
 
+test('an asynchronous storage update cannot overwrite a pending history navigation',()=>{
+ let options;
+ const store={create(o){options=o;return {start(){},canEdit:()=>true,getScope:()=>'local',stateLabel:()=>'',hasQueued:()=>false,refreshLanguage(){},copies:()=>[]}}};
+ const h=boot({store});
+ // WebKit may finish navigator.storage.persist() after the hash changed but before popstate is dispatched.
+ for(const notify of [()=>options.onPersistence(),()=>options.onScopeChange('local')]){
+  h.w.location.hash='#/catalog';
+  notify();
+  assert.equal(h.w.location.hash,'#/catalog');
+ }
+ h.w.location.hash='#/overview';
+ const n=h.app.writes.length;
+ options.onPersistence();
+ assert.equal(h.app.writes.length,n+1,'home still refreshes its storage status');
+});
+
 test('the app draws its first view once, after the store has started',()=>{
  for(const hash of ['#/net','#/gm','#/medical','#/sheet/v1','#/characters']){
   const h=boot({hash});assert.equal(h.app.writes.length,1,hash);assert.doesNotMatch(h.app.writes[0],/Подождите, данные ещё загружаются/,hash);

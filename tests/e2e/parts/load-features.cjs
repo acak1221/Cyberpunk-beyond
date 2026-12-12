@@ -1,8 +1,38 @@
 /* The checks of how the page loads: the skeleton before the script, and the lazily loaded screens (scripts/chunks.mjs,
    site/lazy-chunks.js), online, with a broken network and offline. Loaded by run.cjs, which passes what it owns. */
-module.exports = async function loadFeatures({ check, device, BASE, wait, until }) {
+module.exports = async function loadFeatures({ check, device, BASE, wait, until, withInstalledApp, sourceCSS }) {
   const realHeading = page => page.evaluate(() => { const h = document.querySelector('#app .content h1'); return !!h && !document.querySelector('#app .nc-lazy') ? h.textContent.trim() : ''; });
   const onBody = page => page.evaluate(() => document.activeElement === document.body || !document.activeElement);
+
+  await check('direct link: a first visit to a nested GM tab loads the same route on the preview server', async fail => {
+    const { ctx, page } = await device({ width: 390 });
+    try {
+      await page.goto(BASE + 'gm/market?visit=1', { waitUntil: 'commit' });
+      await page.waitForSelector('html:not(.nc-css) [data-gm-hub][data-tab="market"]', { timeout: 6000 });
+      if (page.url() !== BASE + '?visit=1#/gm/market') fail('query or route changed: ' + page.url());
+      for (const e of page.errs) fail(e);
+    } finally { await ctx.close(); }
+  });
+
+  await check('first paint: slow styles keep the loading screen visible and floating controls out of the tab order', async fail => {
+    const { ctx, page } = await device({ width: 390 });
+    let release; const gate = new Promise(r => { release = r; });
+    try {
+      await ctx.route('**/nc-red.css*', async route => { await gate; await route.continue().catch(() => {}); });
+      await page.goto(BASE, { waitUntil: 'commit' });
+      await page.waitForSelector('#app .content h1', { state: 'attached', timeout: 9000 });
+      await page.waitForSelector('.qd-fab', { state: 'attached', timeout: 2000 });
+      if (!(await page.locator('.nc-skel-load').isVisible())) fail('a blank page replaced the loading screen');
+      if (await page.locator('.qd-fab').isVisible()) fail('the dice launcher was shown before the styles');
+      await page.keyboard.press('Tab');
+      if (!(await onBody(page))) fail('a control received focus while hidden');
+      release();
+      await page.waitForSelector('html:not(.nc-css) .skip-link', { timeout: 8000 });
+      if (await page.locator('.nc-skel').count()) fail('loading screen left behind');
+      if (!(await page.locator('.qd-fab').isVisible())) fail('the dice launcher did not return');
+      for (const e of page.errs) fail(e);
+    } finally { release(); await ctx.close(); }
+  });
 
   await check('first paint: the skeleton is on the page before the script has run, in every look, and the app takes its place', async fail => {
     for (const [theme, bg] of [['dark', 'rgb(11, 11, 13)'], ['light', 'rgb(242, 242, 244)'], ['black', 'rgb(0, 0, 0)']]) {
@@ -40,13 +70,32 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until 
     }
   });
 
+  await check('bundled CSS: the browser reads the same rules, in the same order as the source stylesheets', async fail => {
+    const { ctx, page } = await device({ width: 390 });
+    try {
+      await page.goto(BASE);
+      await page.waitForFunction(() => Array.from(document.styleSheets).some(s => s.href?.includes('nc-red.css?')));
+      const diff = await page.evaluate(css => {
+        const expected = new CSSStyleSheet();
+        expected.replaceSync(css);
+        const got = Array.from(document.styleSheets).find(s => s.href?.includes('nc-red.css?')).cssRules;
+        if (expected.cssRules.length !== got.length) return 'rule count changed';
+        for (let i = 0; i < got.length; i++) {
+          if (expected.cssRules[i].cssText !== got[i].cssText) return 'changed rule ' + i + ' (' + expected.cssRules[i].cssText.slice(0, 80) + ')';
+        }
+        return '';
+      }, sourceCSS);
+      if (diff) fail(diff);
+    } finally { await ctx.close(); }
+  });
+
   await check('the first load carries the core file only; each lazy screen asks for its own file once, draws, and keeps working', async fail => {
     const { ctx, page } = await device({ width: 390 });
     await page.goto(BASE + '#/overview');
     if (!(await until(() => realHeading(page), 10000, 50))) { fail('the first screen did not appear'); await ctx.close(); return; }
     const scripts = await page.evaluate(() => [...document.scripts].map(s => s.src.replace(/^.*\//, '').replace(/\?.*/, '')).filter(Boolean));
     if (scripts.join() !== 'nc-red.js') fail('the first load asks for more than the core file: ' + scripts.join());
-    const globals = { book: 'Book', 'builder-choice': 'Builder', builder: 'Builder', catalog: 'ShopCart', combat: 'HazardTools', repair: 'RepairTools', medical: 'CyberSurgery' };
+    const globals = { book: 'Book', 'builder-choice': 'Builder', builder: 'Builder', catalog: 'ShopCart', combat: 'CombatDock', repair: 'RepairTools', medical: 'CyberSurgery', gm: 'NightMarket', net: 'NetEditor' };
     for (const g of new Set(Object.values(globals))) if (await page.evaluate(n => typeof window[n] !== 'undefined', g)) fail(g + ' is loaded before its screen is opened');
     for (const [view, g] of Object.entries(globals)) {
       await page.goto(BASE + '#/' + view);
@@ -55,7 +104,7 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until 
       for (const e of page.errs.splice(0)) fail(`${view}: ${e}`);
     }
     // the same screens again: no second request for a file that has run
-    for (const view of ['book', 'catalog', 'combat']) { await page.goto(BASE + '#/overview'); await wait(60); await page.goto(BASE + '#/' + view); await wait(150); }
+    for (const view of ['book', 'catalog', 'combat', 'gm', 'net']) { await page.goto(BASE + '#/overview'); await wait(60); await page.goto(BASE + '#/' + view); await wait(150); }
     const twice = await page.evaluate(() => [...document.scripts].map(s => s.src.replace(/^.*\//, '').replace(/\?.*/, '')).filter(Boolean).filter((n, i, a) => a.indexOf(n) !== i));
     if (twice.length) fail('a file was loaded twice: ' + twice.join());
     // the book is really there, not only its global: the «choose a PDF» control
@@ -109,11 +158,37 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until 
     });
   }
 
-  await check('offline: the installed app opens every lazy screen from its own copy of the files', async fail => {
+  await check('lazy files: direct GM links start in parallel with the core and keep their tab, mismatched bundles never run', async fail => {
     const { ctx, page } = await device({ width: 390 });
-    await page.goto(BASE + '#/overview');
-    const active = await until(() => page.evaluate(() => navigator.serviceWorker?.getRegistration().then(r => !!r?.active && !!navigator.serviceWorker.controller)), 20000);
-    if (!active) { fail('the service worker did not take control'); await ctx.close(); return; }
+    let release; const gate = new Promise(r => { release = r; });
+    try {
+      let asked = 0;
+      page.on('request', r => { if (/\/nc-gm\.js\?/.test(r.url())) asked++; });
+      await ctx.route('**/nc-red.js*', async route => { await gate; await route.continue().catch(() => {}); });
+      await page.goto(BASE + '#/gm/market', { waitUntil: 'commit' });
+      if (!(await until(async () => asked > 0, 5000, 50))) fail('the market waited for the core before downloading');
+      if (await page.evaluate(() => !!window.App || !!window.NightMarket)) fail('a preload should not run code');
+      release();
+      if (!(await until(() => realHeading(page), 8000, 50))) fail('the market did not open');
+      if (asked !== 1) fail('market request count: ' + asked);
+      if (!await page.locator('[data-gm-hub][data-tab="market"]').count() || !page.url().endsWith('#/gm/market')) fail('the GM tab was lost');
+      for (const e of page.errs.splice(0)) fail(e);
+      // Simulate a stale open tab getting a different but valid script from the static host.
+      const original = await page.evaluate(() => {
+        const { book, shop } = window.NC_CHUNKS, url = book.u;
+        book.u = shop.u;
+        return url;
+      });
+      await page.goto(BASE + '#/book');
+      await page.waitForSelector('[data-lazy-retry]', { timeout: 6000 });
+      if (await page.evaluate(() => !!window.ShopCart || !!window.Book)) fail('the wrong script executed');
+      await page.evaluate(url => { window.NC_CHUNKS.book.u = url; }, original);
+      await page.click('[data-lazy-retry]');
+      await page.waitForSelector('#book-file, #book-file-empty', { state: 'attached', timeout: 6000 });
+    } finally { release(); await ctx.close(); }
+  });
+
+  await check('offline: the installed app opens every lazy screen from its own copy of the files', fail => withInstalledApp({ width: 390 }, async (page, base) => {
     // every file the page can ask for is in the cache the worker filled when it installed
     const cached = await page.evaluate(async () => {
       const names = (await caches.keys()).filter(n => n.startsWith('nc-red-app-')), cache = await caches.open(names[0]);
@@ -122,15 +197,12 @@ module.exports = async function loadFeatures({ check, device, BASE, wait, until 
       return { wanted, have };
     });
     if (cached.have.length !== cached.wanted.length) fail('not every lazy file is in the offline copy: ' + cached.wanted.filter(u => !cached.have.includes(u)).join());
-    await ctx.setOffline(true);
     await page.reload().catch(e => fail('offline reload failed: ' + e.message.split('\n')[0]));
     if (!(await until(() => realHeading(page), 8000, 100))) fail('nothing is drawn offline');
-    for (const [view, g] of [['book', 'Book'], ['builder', 'Builder'], ['catalog', 'ShopCart'], ['combat', 'HazardTools'], ['repair', 'RepairTools'], ['medical', 'CyberSurgery']]) {
-      await page.goto(BASE + '#/' + view);
+    for (const [view, g] of [['book', 'Book'], ['builder', 'Builder'], ['catalog', 'ShopCart'], ['combat', 'CombatDock'], ['repair', 'RepairTools'], ['medical', 'CyberSurgery'], ['gm', 'NightMarket'], ['net', 'NetEditor']]) {
+      await page.goto(base + '#/' + view);
       if (!(await until(() => realHeading(page), 8000, 100))) fail(view + ': does not open offline');
       else if (!(await page.evaluate(n => typeof window[n] !== 'undefined', g))) fail(`${view}: ${g} is missing offline`);
     }
-    await ctx.setOffline(false);
-    await ctx.close();
-  });
+  }));
 };

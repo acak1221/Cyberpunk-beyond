@@ -13,7 +13,7 @@ function page(manifest,{view='book',inApp=true}={}){
  vm.createContext(ctx);vm.runInContext(SOURCE,ctx);
  return {ctx,added,listeners,calls,lazy:ctx.NCLazy};
 }
-const M={book:{u:'nc-book.js?v=abc',p:'Book',v:['book']},shop:{u:'nc-shop.js?v=abc',p:'ShopCart',v:['catalog']}};
+const M={book:{u:'nc-book.js?v=abc',p:'Book',v:['book'],i:'sha256-test'},shop:{u:'nc-shop.js?v=abc',p:'ShopCart',v:['catalog']}};
 
 test('without the chunk list (development, tests) nothing is pending and callbacks run at once',()=>{
  const {lazy,added}=page(undefined);
@@ -29,6 +29,7 @@ test('a screen that needs a chunk shows a status card, asks for the file once, a
  const html=lazy.pending('book',redraw,'ru');
  assert.match(html,/role="status"/);assert.match(html,/<h1[^>]*>Загрузка раздела…<\/h1>/);
  assert.equal(added.length,1);assert.equal(added[0].src,'nc-book.js?v=abc');assert.equal(added[0].async,true);
+ assert.equal(added[0].integrity,M.book.i);
  // drawing again while it loads asks for nothing more and does not stack a second redraw
  assert.match(lazy.pending('book',redraw,'en'),/Loading the section…/);
  assert.equal(added.length,1);
@@ -85,6 +86,64 @@ test('a chunk that is already there (its global exists) is never requested again
  assert.equal(lazy.has('shop'),true);assert.equal(lazy.has('nope'),true);
 });
 
+test('a response that fired load without defining the module offers a retry, not a blank page',async()=>{
+ const {lazy,added,ctx}=page(M);
+ let calls=0;
+ lazy.pending('book',()=>{calls++},'en');
+ lazy.after('book',()=>{calls+=100});
+ added[0].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.equal(calls,1);
+ assert.equal(added[0].removed,true);
+ assert.equal(lazy.has('book'),false);
+ assert.match(lazy.pending('book',()=>{},'en'),/data-lazy-retry/);
+ lazy.retry();lazy.pending('book',()=>{calls++},'en');
+ ctx.Book={};added[1].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.equal(calls,2);
+ assert.equal(lazy.has('book'),true);
+});
+
+test('afterView waits for the actual render and every needed file, then runs immediately on repeat visits',async()=>{
+ const {lazy,added,ctx}=page({...M,extra:{p:'Extra',u:'extra.js',v:['book']}});
+ const order=[];
+ lazy.pending('book',()=>order.push('render'),'en');
+ lazy.afterView('book',()=>order.push('jump'));
+ ctx.Book={};added[0].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(order,[]);
+ ctx.Extra={};added[1].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(order,['render','jump']);
+ assert.equal(lazy.pending('book',()=>{},'en'),'');
+ lazy.afterView('book',()=>order.push('again'));
+ assert.deepEqual(order,['render','jump','again']);
+ const dev=page(undefined);
+ dev.lazy.afterView('book',()=>order.push('dev'));
+ assert.equal(order.at(-1),'dev');
+});
+
+test('afterView drops an abandoned action even on a quick return, and a failed download never replays it',async()=>{
+ const {lazy,added,ctx}=page(M);
+ const order=[];
+ lazy.pending('book',()=>order.push('render'),'en');
+ lazy.afterView('book',()=>order.push('old'));
+ ctx.__view='overview';lazy.pending('overview',()=>{},'en');
+ ctx.__view='book';lazy.pending('book',()=>order.push('fresh'),'en');
+ lazy.afterView('book',()=>order.push('new'));
+ assert.equal(added.length,1);
+ ctx.Book={};added[0].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(order,['fresh','new']);
+ ctx.__view='catalog';lazy.pending('catalog',()=>order.push('failed'),'en');
+ lazy.afterView('catalog',()=>order.push('error'));
+ added[1].onerror();await new Promise(r=>setImmediate(r));
+ lazy.retry();lazy.pending('catalog',()=>order.push('retried'),'en');
+ ctx.ShopCart={};added[2].onload();
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(order,['fresh','new','failed','retried']);
+});
+
 test('texts are escaped and both languages have every string',()=>{
  const {lazy}=page(M);
  assert.deepEqual(Object.keys(lazy.T.ru).sort(),Object.keys(lazy.T.en).sort());
@@ -113,7 +172,17 @@ test('the chunk list names real scripts, real screens and a global each chunk de
 // a new use in the core file would silently do nothing until the screen has been opened. Each exception is on purpose.
 const OUTSIDE_OK={
  'shop':{'catalog.js':'shows the cart button only when ShopCart exists and works without it'},
- 'combat-calc':{'combat-dock.js':'asks for the calculators by name while it draws the combat screen, which loads the chunk first'},
+ 'combat-calc':{'context-bar.js':'checks CombatDock only while drawing the combat screen, after its chunk has loaded'},
+ net:{
+  'net-tools.js':'the validator runs without the editor, generator or sheet link. The desk uses those for its UI only',
+  'room-netrun.js':'sharing starts on the NET desk. Its live tree and list of programs are only needed after that',
+ },
+ gm:{
+  'gm-hub.js':'the hash listener stays in core. The UI is only rendered once the GM chunk has loaded',
+  'gm-extras.js':'the file toolbar only appears in the GM clock controls',
+  'gm-tools.js':'the optional search attributes are only used by the GM tab filter',
+  'npc-library.js':'the optional search attributes are only used by the GM tab filter',
+ },
 };
 test('nothing outside a lazy chunk uses what it defines, except the documented, harmless cases',async()=>{
  const {CHUNKS}=await import('../scripts/chunks.mjs');
@@ -182,6 +251,14 @@ test('the campaigns screen is not lazy: Home opens it and presses «next turn» 
  const {CHUNKS}=await import('../scripts/chunks.mjs');
  for(const c of Object.values(CHUNKS))assert.ok(!c.views.includes('campaigns'));
  assert.match(src('home.js'),/A\.setView\('campaigns'\);\s*\n\s*const b=doc\?\.querySelector\?\.\('\[data-campaign-action="next"\]'\)/);
+});
+
+test('the saved GM prep on startup can still validate table entries, and NET room sharing starts from a loaded editor',async()=>{
+ const {CHUNKS}=await import('../scripts/chunks.mjs');
+ const lazyFiles=Object.values(CHUNKS).flatMap(c=>c.files);
+ for(const file of ['book-tables.js','roll-tables.js','gm-extras.js','room-netrun.js','net-tools.js'])assert.ok(!lazyFiles.includes(file),file);
+ assert.match(src('sheet-tabs.js'),/NCLazy\.afterView\('combat',fill\)/);
+ assert.match(src('app.js'),/GmHub\?\.tabFromHash\?\.\(location.hash\)/);
 });
 
 // A call such as window.Builder.startNew( with no «?.» throws when the chunk is not loaded. Every such call in app.js has to sit

@@ -39,25 +39,118 @@ function move(c,delta,note){if(!delta)return true;const W=window.Wallet;if(!W){c
 function state(c){let x=c?.extra?.living;if(x===undefined)return {kind:'new'};if(!obj(x)||x.version!==1||!Array.isArray(x.log)||x.log.length>1000)return {kind:'invalid'};const seen=new Set();for(const p of x.log){if(!obj(p)||!periodOK(p.period)||!['life','home'].includes(p.type)||typeof p.choice!=='string'||!Object.hasOwn(p.type==='life'?LIFE:HOME,p.choice)||!safe(p.amount)||p.amount!==(p.type==='life'?LIFE:HOME)[p.choice].price)return {kind:'invalid'};if(p.void!==undefined&&typeof p.void!=='boolean')return {kind:'invalid'};const k=p.period+':'+p.type;if(!p.void&&seen.has(k))return {kind:'invalid'};if(!p.void)seen.add(k)}return {kind:'ok',value:x}}
 function nextPeriod(p){if(!periodOK(p))return '';let y=Number(p.slice(0,4)),m=Number(p.slice(5))+1;if(m>12){m=1;y++}return y>9999?p:String(y).padStart(4,'0')+'-'+String(m).padStart(2,'0')}
 /* What to show in the form: the remembered choice (extra.living.current), else the last payments; the month is the first one not fully paid. */
-function view(c){const s=state(c),log=s.kind==='ok'?s.value.log.filter(p=>!p.void):[],cur=obj(s.value?.current)?s.value.current:{},last=type=>{for(let i=log.length-1;i>=0;i--)if(log[i].type===type)return log[i].choice;return null},paid=(period,type)=>log.some(p=>p.period===period&&p.type===type);
- const life=Object.hasOwn(LIFE,cur.life)?cur.life:last('life')||'kibble',home=Object.hasOwn(HOME,cur.home)?cur.home:last('home')||'street';
- let period=periodOK(cur.period)?cur.period:log.reduce((a,p)=>p.period>a?p.period:a,'');
- if(!period){const gc=window.GameCalendar,cal=gc?.read?.(c);if(cal?.kind==='ok')period=nextPeriod(cal.value.marks?.living||gc.month(cal.value.date))}
- for(let i=0;i<1200&&period&&paid(period,'life')&&paid(period,'home');i++){const next=nextPeriod(period);if(next===period)break;period=next}
- const due=period?['life','home'].filter(type=>!paid(period,type)):[],total=due.reduce((a,type)=>a+(type==='life'?LIFE[life]:HOME[home]).price,0),cash=safe(c?.extra?.cash)?c.extra.cash:0;
- return {period,life,home,paidLife:!!period&&paid(period,'life'),paidHome:!!period&&paid(period,'home'),due,total,cash,short:Math.max(0,total-cash)}}
+function billingInfo(c) {
+ const saved=state(c), current=obj(saved.value?.current)?saved.value.current:{};
+ const paid={life:new Set(),home:new Set()}, last={};
+ let latest='';
+ for(const p of saved.value?.log||[]){
+  if(p.void)continue;
+  paid[p.type].add(p.period);
+  last[p.type]=p.choice;
+  if(p.period>latest)latest=p.period;
+ }
+ const choice=(table,key,fallback)=>typeof current[key]==='string'&&Object.hasOwn(table,current[key])?current[key]:last[key]||fallback;
+ const calendar=window.GameCalendar?.read?.(c);
+ const start=calendar?.kind==='ok'?calendar.value.marks?.living||window.GameCalendar.month(calendar.value.date):'';
+ const first=start==='9999-12'?'':nextPeriod(start);
+ let period=periodOK(current.period)?current.period:latest||first;
+ while(period&&paid.life.has(period)&&paid.home.has(period)){
+  const next=nextPeriod(period);
+  if(next===period)break;
+  period=next;
+ }
+ return {invalid:saved.kind==='invalid'||calendar?.kind==='invalid', calendar, first, paid, period,
+  life:choice(LIFE,'life','kibble'),home:choice(HOME,'home','street')};
+}
+function view(c,selected) {
+ const info=billingInfo(c),{paid,life,home}=info;
+ const period=selected===undefined?info.period:periodOK(selected)?selected:'';
+ const due=period?['life','home'].filter(type=>!paid[type].has(period)):[];
+ const total=due.reduce((a,type)=>a+(type==='life'?LIFE[life]:HOME[home]).price,0);
+ const cash=safe(c?.extra?.cash)?c.extra.cash:0;
+ return {period,life,home,paidLife:paid.life.has(period),paidHome:paid.home.has(period),due,total,cash,short:Math.max(0,total-cash)};
+}
+
+// The form can point ahead (for a prepayment) while an earlier month is still open.
+// Only a live payment settles an expense. The price of an unpaid one is today's choice.
+function monthlyPlan(c) {
+ const v=billingInfo(c);
+ if(v.invalid)return null;
+ const {calendar,paid}=v, dated=calendar?.kind==='ok', period=dated?window.GameCalendar.month(calendar.value.date):v.period;
+ const lifePrice=LIFE[v.life].price, homePrice=HOME[v.home].price;
+ const next=p=>p==='9999-12'?'':nextPeriod(p);
+ const nextMonth=next(period);
+ // Older months remain payable in the form, but only the calendar defines when arrears start.
+ const start=dated?v.first:v.period;
+ // Count the span in constant time, even for a calendar jump of thousands of years.
+ // The only walks below are bounded by the length of the (validated) ledger.
+ const index=p=>Number(p.slice(0,4))*12+Number(p.slice(5));
+ const span=!period?1:start&&start<=period?index(period)-index(start)+1:0;
+ let months=span,lifeCount=span,homeCount=span;
+ for(const p of paid.life)if(span&&p>=start&&p<=period){lifeCount--;if(paid.home.has(p))months--}
+ for(const p of paid.home)if(span&&p>=start&&p<=period)homeCount--;
+ const firstUnpaid=records=>{
+  let p=start;
+  while(p&&p<=period&&records.has(p))p=next(p);
+  return p&&p<=period?p:'';
+ };
+ const firstLife=firstUnpaid(paid.life),firstHome=firstUnpaid(paid.home);
+ const first=firstLife&&firstHome?(firstLife<firstHome?firstLife:firstHome):firstLife||firstHome;
+ const unpaid=p=>!p?0:(paid.life.has(p)?0:lifePrice)+(paid.home.has(p)?0:homePrice);
+ return {period,dated,months,first,firstLife,firstTotal:unpaid(first),lifePrice,homePrice,lifeCount,homeCount,
+  total:lifeCount*lifePrice+homeCount*homePrice,nextPeriod:nextMonth,nextTotal:unpaid(nextMonth)};
+}
 function remember(c,patch){const s=state(c);if(!obj(c?.extra)||s.kind==='invalid'||!obj(patch))return false;const next={...(obj(s.value?.current)?s.value.current:{})};if(patch.period!==undefined){if(periodOK(patch.period))next.period=patch.period;else delete next.period}if(Object.hasOwn(LIFE,patch.life))next.life=patch.life;if(Object.hasOwn(HOME,patch.home))next.home=patch.home;if(s.kind==='new')c.extra.living={version:1,log:[]};c.extra.living.current=next;return true}
-function summary(c,l){const t=T[l==='en'?'en':'ru'],v=view(c),mark=(label,done)=>`<span class="living-mark${done?' done':''}">${esc(label)}: ${esc(done?t.paid+' ✓':t.unpaid)}</span>`;
- return `<p class="living-status"><span>${esc(t.cashNow)}: <b>${fmt(v.cash)} eb</b></span>${v.period?`<span>${esc(v.period)}</span>${mark(t.life,v.paidLife)}${mark(t.home,v.paidHome)}`:`<span>${esc(t.needMonth)}</span>`}</p><div class="living-actions"><button type="button" class="btn primary" data-living-pay="month"${!v.period||v.short>0?' disabled':''}>${esc(v.total>0||!v.period?t.payMonth:t.markMonth)}${v.period?` · ${fmt(v.total)} eb`:''}</button>${v.short>0?`<span class="living-short" role="status">${esc(t.short)} ${fmt(v.short)} eb</span>`:''}</div><p class="living-hint">${esc(t.remembered)}</p>`}
+function summary(c,l,selected){const t=T[l==='en'?'en':'ru'],v=view(c,selected),mark=(label,done)=>`<span class="living-mark${done?' done':''}">${esc(label)}: ${esc(done?t.paid+' ✓':t.unpaid)}</span>`;
+ return `<p class="living-status"><span>${esc(t.cashNow)}: <b>${fmt(v.cash)} eb</b></span>${v.period?`<span>${esc(v.period)}</span>${mark(t.life,v.paidLife)}${mark(t.home,v.paidHome)}`:`<span>${esc(t.needMonth)}</span>`}</p><div class="living-actions"><button type="button" class="btn primary" data-living-pay="month"${!v.due.length||v.short>0?' disabled':''}>${esc(v.period&&!v.due.length?t.paid:v.total>0||!v.period?t.payMonth:t.markMonth)}${v.period?` · ${fmt(v.total)} eb`:''}</button>${v.short>0?`<span class="living-short" role="status">${esc(t.short)} ${fmt(v.short)} eb</span>`:''}</div><p class="living-hint">${esc(t.remembered)}</p>`}
 function quote(c,period,type,choice){const s=state(c),table=type==='life'?LIFE:type==='home'?HOME:null;if(!obj(c?.extra)||s.kind==='invalid'||!periodOK(period)||!table||!Object.hasOwn(table,choice))return {ok:false,reason:'bad'};if(s.value?.log.length>=1000)return {ok:false,reason:'full'};if(s.value?.log.some(x=>!x.void&&x.period===period&&x.type===type))return {ok:false,reason:'duplicate'};const amount=table[choice].price;if(!safe(c.extra.cash)||c.extra.cash<amount)return {ok:false,reason:'cash'};return {ok:true,period,type,choice,amount,cash:c.extra.cash};}
 function pay(c,q,note){const n=quote(c,q.period,q.type,q.choice);if(!n.ok)return n;if(JSON.stringify(n)!==JSON.stringify(q))return {ok:false,reason:'stale'};const record={period:q.period,type:q.type,choice:q.choice,amount:q.amount};if(c.extra.living===undefined)c.extra.living={version:1,log:[]};if(!move(c,-q.amount,note||`${q.type==='life'?LIFE[q.choice].en:HOME[q.choice].en} ${q.period}`))return {ok:false,reason:'cash'};c.extra.living.log.push(record);return {ok:true,record};}
 function undo(c,index,expected,note){const s=state(c),p=s.value?.log[index];if(s.kind!=='ok'||!p||p.void||JSON.stringify(p)!==expected)return {ok:false,reason:'stale'};if(!safe(c.extra.cash)||c.extra.cash+p.amount>999999999)return {ok:false,reason:'cash'};if(!move(c,p.amount,note||`Reversed: ${p.period}`))return {ok:false,reason:'cash'};p.void=true;return {ok:true}}
 function render(c,language){const l=language==='en'?'en':'ru',t=T[l],s=state(c);let out=`<section class="card lifestyle-tools" id="sheet-living" tabindex="-1" data-living><div class="card-heading"><span>${esc(t.title)}</span><span data-page-ref>377–378</span></div><p>${esc(t.intro)}</p>`;if(s.kind==='invalid')return out+`<p>${esc(t.bad)}</p></section>`;const v=view(c),opts=(table,now)=>Object.entries(table).map(([id,x])=>`<option value="${id}"${id===now?' selected':''}>${esc(x[l])} · ${x.price} eb</option>`).join('');out+=`<div class="form-grid"><label class="field">${esc(t.period)}<input data-living-period type="month" min="0001-01" max="9999-12" value="${esc(v.period)}"></label><label class="field">${esc(t.life)}<select data-living-life>${opts(LIFE,v.life)}</select></label><label class="field">${esc(t.home)}<select data-living-home>${opts(HOME,v.home)}</select></label></div><div class="living-summary" data-living-summary>${summary(c,l)}</div><div class="living-actions"><button type="button" class="btn ghost" data-living-pay="life">${esc(t.payLife)}</button><button type="button" class="btn ghost" data-living-pay="home">${esc(t.payHome)}</button></div><details><summary>${esc(t.history)} (${s.value?.log.length||0})</summary>${s.value?.log.length?s.value.log.map((p,index)=>({p,index})).reverse().map(({p,index})=>`<p>${esc(p.period)} · ${esc(p.type==='life'?t.life:t.home)} · ${esc((p.type==='life'?LIFE:HOME)[p.choice][l])} · ${p.amount} eb ${p.void?esc(t.void):`<button type="button" class="btn ghost" data-living-undo="${index}">${esc(t.undo)}</button>`}</p>`).join(''):`<p>${esc(t.empty)}</p>`}</details><p>${esc(t.note)}</p>${sleepHTML(t)}<button type="button" class="rule-source" data-action="book-page" data-page="377">${esc(t.source)} ↗</button></section>`;return out;}
+// A single press covers every unpaid part or none. Only the new history array
+// and wallet need staging: pay() appends records, leaving older entries alone.
+function payMonth(c,root,l) {
+ const t=T[l], fail=notify=>({handled:true,notify}), saved=state(c);
+ if(!obj(c?.extra)||saved.kind==='invalid')return fail(t.bad);
+ const read=selector=>root.querySelector(selector)?.value, period=read('[data-living-period]');
+ const choices={life:read('[data-living-life]'),home:read('[data-living-home]')};
+ if(!periodOK(period))return fail(t.needMonth);
+ if(!Object.hasOwn(LIFE,choices.life)||!Object.hasOwn(HOME,choices.home))return fail(t.bad);
+ const stage={extra:{...c.extra}};
+ if(saved.value)stage.extra.living={...saved.value,log:saved.value.log.slice()};
+ if(!remember(stage,{period,...choices}))return fail(t.bad);
+ const now=view(stage,period);
+ if(!now.due.length)return {handled:true,rerender:true,notify:t.monthPaid};
+ if(stage.extra.living.log.length+now.due.length>1000)return fail(t.full);
+ if(now.short>0)return fail(`${t.short} ${fmt(now.short)} eb: ${t.need} ${fmt(now.total)} eb, ${t.have} ${fmt(now.cash)} eb.`);
+ const names=[];
+ for(const type of now.due){
+  const q=quote(stage,period,type,choices[type]);
+  if(!q.ok)return fail(t[q.reason]);
+  const r=pay(stage,q,payNote(t,l,q));
+  if(!r.ok)return fail(t[r.reason]);
+  names.push((type==='life'?LIFE:HOME)[choices[type]][l]);
+ }
+ c.extra=stage.extra;
+ return {handled:true,dirty:true,rerender:true,notify:`${t.monthDone} ${period}: ${names.join(' + ')} · −${fmt(now.total)} eb. ${t.undoHint}`};
+}
 function handle(event,c,language,options={}){const l=language==='en'?'en':'ru',t=T[l],sleep=sleepHandler(event,c,t,options);if(sleep.handled)return sleep;const current=()=>{try{return typeof options.isCurrent==='function'&&options.isCurrent(c)===true}catch{return false}};
+ // A budget trial is a local preview. Consume it here before the generic sheet
+ // handler can save the character and replace the field while it is in use.
+ if((event.type==='input'||event.type==='change')&&event.target?.dataset?.dtCost!==undefined){
+  const box=event.target.closest?.('[data-dt-budget]'),D=window.Downtime;
+  if(box&&box.dataset.dtBudget===c.id&&D)box.querySelector('[data-dt-out]').textContent=D.checkCost(D.budget(c),event.target.value,l);
+  return {handled:true};
+ }
  // The choice is kept as soon as it is made, so the month and both selects are still there after a payment or a reload.
  const pick=event.type==='change'?event.target?.closest?.('[data-living-period], [data-living-life], [data-living-home]'):null;
- if(pick){const area=pick.closest('[data-living]');if(!area||!current())return {handled:true,notify:t.stale};const key=pick.hasAttribute('data-living-period')?'period':pick.hasAttribute('data-living-life')?'life':'home';if(!remember(c,{[key]:pick.value}))return {handled:true};const box=area.querySelector('[data-living-summary]');if(box)box.innerHTML=summary(c,l);return {handled:true,dirty:true}}
+ if(pick){const area=pick.closest('[data-living]');if(!area||!current())return {handled:true,notify:t.stale};const key=pick.hasAttribute('data-living-period')?'period':pick.hasAttribute('data-living-life')?'life':'home';if(!remember(c,{[key]:pick.value}))return {handled:true};const box=area.querySelector('[data-living-summary]');if(box)box.innerHTML=summary(c,l,area.querySelector('[data-living-period]')?.value);return {handled:true,dirty:true}}
  const b=event.type==='click'?event.target?.closest?.('[data-living-pay], [data-living-undo]'):null;if(!b)return {handled:false};const root=b.closest('[data-living]');if(!root||!current())return {handled:true,notify:t.stale};
- if(b.dataset.livingPay==='month'){if(Number(event?.detail)>1)return {handled:true};/* second click of a double click would pay the next month too */const value=selector=>root.querySelector(selector)?.value,period=value('[data-living-period]'),choice={life:value('[data-living-life]'),home:value('[data-living-home]')};if(!remember(c,{period,life:choice.life,home:choice.home}))return {handled:true,notify:t.bad};const now=view(c);if(!now.period||now.period!==period||!now.due.length)return {handled:true,dirty:true,rerender:true,notify:now.period&&now.period!==period?t.monthPaid:t.needMonth};if((state(c).value?.log.length||0)+now.due.length>1000)return {handled:true,notify:t.full};if(now.short>0)return {handled:true,dirty:true,rerender:true,notify:`${t.short} ${fmt(now.short)} eb: ${t.need} ${fmt(now.total)} eb, ${t.have} ${fmt(now.cash)} eb.`};const names=[];for(const type of now.due){const q=quote(c,period,type,choice[type]);if(!q.ok)return {handled:true,dirty:true,rerender:true,notify:t[q.reason]};const r=pay(c,q,payNote(t,l,q));if(!r.ok)return {handled:true,dirty:true,rerender:true,notify:t[r.reason]};names.push((type==='life'?LIFE:HOME)[choice[type]][l])}return {handled:true,dirty:true,rerender:true,notify:`${t.monthDone} ${period}: ${names.join(' + ')} · −${fmt(now.total)} eb. ${t.undoHint}`}}if(b.dataset.livingUndo!==undefined){const index=Number(b.dataset.livingUndo),s=state(c),p=s.value?.log[index];if(!Number.isSafeInteger(index)||!p||p.void)return {handled:true,notify:t.bad};const before=JSON.stringify(s),expected=JSON.stringify(p),cash=c.extra.cash;if(!window.confirm(t.undoConfirm))return {handled:true};if(!current()||!root.isConnected||JSON.stringify(state(c))!==before||c.extra.cash!==cash)return {handled:true,notify:t.stale};const result=undo(c,index,expected,`${t.noteUndo}: ${payNote(t,l,p)}`);return {handled:true,dirty:result.ok,rerender:result.ok,notify:result.ok?t.undone:t[result.reason]};}const type=b.dataset.livingPay,get=selector=>root.querySelector(selector)?.value,period=get('[data-living-period]'),choice=get(type==='life'?'[data-living-life]':'[data-living-home]'),q=quote(c,period,type,choice);if(!q.ok)return {handled:true,notify:t[q.reason]};const before=JSON.stringify(state(c));if(!window.confirm(`${t.confirm}: ${period} · ${(type==='life'?LIFE:HOME)[choice][l]} · ${q.amount} eb?`))return {handled:true};if(!current()||!root.isConnected||JSON.stringify(state(c))!==before||get('[data-living-period]')!==period||get(type==='life'?'[data-living-life]':'[data-living-home]')!==choice)return {handled:true,notify:t.stale};const result=pay(c,q,payNote(t,l,q));if(result.ok)remember(c,{period,[type]:choice});return {handled:true,dirty:result.ok,rerender:result.ok,notify:result.ok?t.done:t[result.reason]};}
-window.LifestyleTools={LIFE,HOME,state,quote,pay,undo,sleepQuote,render,handle,view,remember,nextPeriod,summary};
+ if(b.dataset.livingPay==='month'){
+  if(Number(event.detail)>1)return {handled:true};
+  if(root.isConnected===false)return {handled:true,notify:t.stale};
+  return payMonth(c,root,l);
+ }
+ if(b.dataset.livingUndo!==undefined){const index=Number(b.dataset.livingUndo),s=state(c),p=s.value?.log[index];if(!Number.isSafeInteger(index)||!p||p.void)return {handled:true,notify:t.bad};const before=JSON.stringify(s),expected=JSON.stringify(p),cash=c.extra.cash;if(!window.confirm(t.undoConfirm))return {handled:true};if(!current()||!root.isConnected||JSON.stringify(state(c))!==before||c.extra.cash!==cash)return {handled:true,notify:t.stale};const result=undo(c,index,expected,`${t.noteUndo}: ${payNote(t,l,p)}`);return {handled:true,dirty:result.ok,rerender:result.ok,notify:result.ok?t.undone:t[result.reason]};}const type=b.dataset.livingPay,get=selector=>root.querySelector(selector)?.value,period=get('[data-living-period]'),choice=get(type==='life'?'[data-living-life]':'[data-living-home]'),q=quote(c,period,type,choice);if(!q.ok)return {handled:true,notify:t[q.reason]};const before=JSON.stringify(state(c));if(!window.confirm(`${t.confirm}: ${period} · ${(type==='life'?LIFE:HOME)[choice][l]} · ${q.amount} eb?`))return {handled:true};if(!current()||!root.isConnected||JSON.stringify(state(c))!==before||get('[data-living-period]')!==period||get(type==='life'?'[data-living-life]':'[data-living-home]')!==choice)return {handled:true,notify:t.stale};const result=pay(c,q,payNote(t,l,q));if(result.ok)remember(c,{period,[type]:choice});return {handled:true,dirty:result.ok,rerender:result.ok,notify:result.ok?t.done:t[result.reason]};}
+window.LifestyleTools={LIFE,HOME,state,quote,pay,undo,sleepQuote,render,handle,view,remember,nextPeriod,summary,monthlyPlan};
 })();

@@ -60,6 +60,37 @@ test('editing pauses when unreadable data cannot be set aside',async()=>{
  assert.equal(h.data.get('nightcity-red-v1'),'{broken');
 });
 
+test('Start fresh never removes a replacement written while the question was open',()=>{
+ const h=setup({raw:'{broken',issue:{raw:'{broken'},quotaFull:true});h.store.start();
+ const original='nightcity-red-v1',valid=JSON.stringify({characters:[{id:'rescued'}]});
+ h.win.confirm=()=>{h.data.set(original,valid);return true};
+ h.status.listeners.click({target:{closest:()=>({dataset:{storeAction:'reset'}})}});
+ assert.equal(h.data.get(original),valid);
+ assert.equal(h.win.reloaded,1);
+ assert.equal(h.store.canEdit(),false);
+});
+
+test('a failed reset leaves the original data paused and the download available',()=>{
+ const h=setup({raw:'{bad',issue:{raw:'{bad'},quotaFull:true});h.store.start();
+ h.localStorage.removeItem=()=>{throw Error('blocked')};
+ h.status.listeners.click({target:{closest:()=>({dataset:{storeAction:'reset'}})}});
+ assert.equal(h.store.canEdit(),false);
+ assert.equal(h.data.get('nightcity-red-v1'),'{bad');
+ assert.match(h.status.innerHTML,/data-store-action="download-issue"/);
+});
+
+test('a retry checks what is on disk even before the storage event has arrived',()=>{
+ let full=true;const key='nightcity-red-v1';
+ const h=setup({raw:'{"characters":[]}',quotaFull:k=>k===key&&full});h.store.start();
+ const mine={characters:[{id:'unsent'}]},theirs={characters:[{id:'newer'}]};
+ h.store.save(mine);h.store.flush();
+ h.data.set(key,JSON.stringify(theirs));full=false;
+ h.listeners.pagehide();
+ assert.deepEqual(JSON.parse(h.data.get(key)),theirs);
+ assert.deepEqual(JSON.parse(h.store.readCopy(h.store.notice().id)),mine);
+ assert.deepEqual(plain(h.calls.apply),[theirs]);
+});
+
 test('a repeated unreadable archive gets its own dated copy and the older copy stays untouched',async()=>{
  const h=setup({raw:'{"second":',issue:{raw:'{"second":',kind:'unreadable'},seed:{'nightcity-red-v1:recovery':'{"first":"old incident"}'}});h.store.start();
  assert.equal(h.data.get('nightcity-red-v1:recovery'),'{"first":"old incident"}');
@@ -183,4 +214,19 @@ test('storage persistence is requested once and its answer is reported',async()=
  const denied=setup({navigator:{storage:{persist:async()=>false}}});denied.store.start();await new Promise(r=>setImmediate(r));assert.equal(denied.store.persistence(),'denied');
  let late;const none=setup({onPersistence:p=>late=p});none.store.start();assert.equal(none.store.persistence(),'unsupported');assert.equal(late,undefined,'never called while start() runs');
  await new Promise(r=>setImmediate(r));assert.equal(late,'unsupported');
+});
+
+test('an inaccessible archive does not count as an empty browser before a normal write',async()=>{
+ const key='nightcity-red-v1',base='{"characters":[]}';
+ const h=setup({raw:base}),read=h.localStorage.getItem;h.store.start();
+ const mine={characters:[{id:'mine'}]},pending=h.store.save(mine);
+ h.localStorage.getItem=()=>{throw Error('unavailable')};
+ h.store.flush();
+ assert.equal((await pending).reason,'unavailable');
+ assert.equal(h.data.get(key),base);
+ assert.match(h.status.innerHTML,/download-unsaved/);
+ h.localStorage.getItem=read;
+ h.store.flush();
+ assert.deepEqual(JSON.parse(h.data.get(key)),mine);
+ assert.equal(h.status.hidden,true);
 });

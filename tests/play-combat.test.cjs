@@ -54,6 +54,26 @@ test('keeping the place: a new screen is navigation and is left alone; the same 
   assert.equal(w.PlayCombat.keepPlace('combat|'), null, 'another screen');
 });
 
+test('keeping the place: a modal has its own scroll and the page behind it must stay still', () => {
+  const app = { inert: false }, frames = [], calls = [], listeners = {};
+  let top = 300;
+  const button = { tagName:'BUTTON', id:'role', isConnected:true, getAttribute:()=>null, getClientRects:()=>[1],
+    getBoundingClientRect:()=>({top}), closest:()=>button };
+  const w = load({ scrollY:100, scrollBy:(x,y)=>calls.push(y), requestAnimationFrame:fn=>frames.push(fn),
+    document:{ body:{querySelectorAll:()=>[button]}, querySelector:s=>s==='#app'?app:null, addEventListener:(type,fn)=>{listeners[type] ||= fn;} } });
+  w.PlayCombat.keepPlace('settings|');
+  listeners.click({target:button});
+  const restore = w.PlayCombat.keepPlace('settings|');
+  restore();
+  app.inert = true;
+  top += 500;
+  for (const fn of frames) fn();
+  assert.deepEqual(calls, [], 'queued layout corrections stop once the page becomes inert');
+  assert.equal(w.PlayCombat.keepPlace('settings|'), null, 'a redraw during a role change inside More sets no anchor');
+  app.inert = false;
+  assert.equal(typeof w.PlayCombat.keepPlace('settings|'), 'function', 'normal anchoring resumes');
+});
+
 // ---------- wounds, death, Death Save ----------
 const withEffects = () => { const w = {}, ctx = { window: w, globalThis: {}, console, Math, JSON, Set, Map, Number, String, Array, Object, Date }; ctx.globalThis.window = w; vm.createContext(ctx); vm.runInContext(read('crit-injuries.js'), ctx); vm.runInContext(read('effects.js'), ctx); vm.runInContext(read('play-combat.js'), ctx); return w; };
 const solo = (extra = {}, hp = 45) => ({ id: 'v', stats: { BODY: 8, WILL: 6 }, hp, extra });

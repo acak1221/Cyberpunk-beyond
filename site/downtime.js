@@ -15,6 +15,13 @@
       nav: 'Быстрый переход по вкладке', calendar: 'Дата игры', money: 'Деньги', ip: 'Опыт (IP)', drugs: 'Вещества', hustle: 'Заработок', living: 'Жильё и образ жизни', story: 'История', notes: 'Заметки',
       cash: 'На счету', pay: 'Оплатить', payAgain: 'Оплатить ещё раз', short: 'Не хватает', paid: 'Списано', left: 'осталось', refund: 'Возврат', refunded: 'Платёж отменён, деньги возвращены',
       noCash: 'На листе не указаны деньги.', doctor: 'Материалы врача', failed: 'Платёж не выполнен, ничего не списано.',
+      budget: 'Бюджет', monthly: 'Расчёт на месяц', due: 'К оплате', planned: 'Расходы', balance: 'Останется',
+      rent: 'Жильё', lifestyle: 'Образ жизни', wallet: 'Кошелёк', first: 'К платежам за', settled: 'Нет долга',
+      projection: 'Включая', pending: 'Заработок ещё не зачислен',
+      estimate: 'Учтены только неоплаченные расходы по выбранным ценам. Деньги остаются в кошельке до оплаты.',
+      noMonth: 'Укажите дату игры или месяц в разделе «Жильё и образ жизни», чтобы учесть оплату.',
+      tryCost: 'Разовый расход, eb', tryHint: 'Проверить, хватит ли денег. С листа ничего не спишется.',
+      badCost: 'Введите целую сумму от 0 до 999 999 999 eb.',
     },
     en: {
       session: 'Start of session', sessionHint: 'Start of session: refill LUCK, clear the next-roll modifier and start a new Solo fight',sessionFight: 'new Solo fight',
@@ -23,6 +30,13 @@
       nav: 'Jump within the tab', calendar: 'Game date', money: 'Cash', ip: 'Experience (IP)', drugs: 'Substances', hustle: 'Hustle', living: 'Lifestyle & housing', story: 'History', notes: 'Notes',
       cash: 'Cash,', pay: 'Pay', payAgain: 'Pay again', short: 'Short by', paid: 'Paid', left: 'left', refund: 'Refund', refunded: 'Payment reversed, the money is back',
       noCash: 'The sheet has no cash value.', doctor: "Doctor's materials", failed: 'The payment was not made and nothing was spent.',
+      budget: 'Budget', monthly: 'Monthly estimate', due: 'Due', planned: 'Expenses', balance: 'Left over',
+      rent: 'Housing', lifestyle: 'Lifestyle', wallet: 'Wallet', first: 'View bills for', settled: 'Nothing due',
+      projection: 'Including', pending: 'Hustle income not yet credited',
+      estimate: 'Only unpaid expenses at the selected rates count. Cash stays in your wallet until you pay.',
+      noMonth: 'Set a game date or a month in Lifestyle & housing to include your payments.',
+      tryCost: 'One-off expense, eb', tryHint: 'Check what you can afford without spending any cash.',
+      badCost: 'Enter a whole amount from 0 to 999,999,999 eb.',
     },
   };
   const words = lang => W[lang === 'en' ? 'en' : 'ru'];
@@ -74,13 +88,84 @@
     return `<button type="button" class="hud-chip dt-session" data-dt="session" title="${esc(t.sessionHint)}" aria-label="${esc(t.sessionHint)}"><span aria-hidden="true">⟳</span><small>${esc(t.session)}</small></button>`;
   }
 
+  // ---- Between-session budget -------------------------------------------------------------------------------------
+  // The wallet has already applied settled bills and credited hustles. Never replay its ledger,
+  // include creation budgets, or treat pending income as money the player can spend.
+  function budget(c) {
+    const cash = c?.extra?.cash;
+    if (!Number.isSafeInteger(cash) || cash < 0 || cash > (wallet()?.MAX ?? 999999999)) return null;
+    const bills = window.LifestyleTools?.monthlyPlan?.(c);
+    if (!bills) return null;
+    const hustle = window.HustleTools?.state?.(c)?.value?.pending;
+    const pending = hustle?.status === 'ready' ? hustle.amount : 0;
+    return { ...bills, cash, pending, balance: cash - bills.total, short: Math.max(0, bills.total - cash) };
+  }
+
+  const funds = (n, t) => `${n < 0 ? t.short : t.balance} ${money(Math.abs(n))} eb`;
+  function checkCost(plan, input, lang) {
+    const raw = String(input ?? '').replace(/[\s\u00a0]/g, ''), t = words(lang);
+    if (!raw) return t.tryHint;
+    if (!plan || !/^\d{1,9}$/.test(raw)) return t.badCost;
+    return funds(plan.balance - Number(raw), t);
+  }
+
+  function budgetHTML(c, lang) {
+    const b = budget(c), t = words(lang);
+    if (!b) return '';
+    const span = b.first && b.first !== b.period ? b.first + ' … ' + b.period : b.period;
+    const label = span ? `${t.budget} · ${span}` : t.monthly;
+    const line = (label, amount) => `<div><dt>${esc(label)}</dt><dd>${esc(amount)}</dd></div>`;
+    const expense = (label, count, rate) => line(label, count > 0 ? `${count} × ${money(rate)} eb` : t.settled);
+    const showWallet = window.Money && c.id;
+    const jumps = (b.first ? `<button type="button" data-dt="bill" data-id="${esc(c.id)}" data-period="${esc(b.first)}">${esc(t.first)} ${esc(b.first)} · ${money(b.firstTotal)} eb</button>` : '') +
+      (showWallet ? `<button type="button" data-money-open="${esc(c.id)}" aria-haspopup="dialog">${esc(t.wallet)}</button>` : '');
+    return `<details class="dt-budget" data-dt-budget="${esc(c.id)}">
+      <summary>
+        <strong>${esc(label)}</strong>
+        <span>${esc(b.dated ? t.due : t.planned)} <b>${money(b.total)} eb</b></span>
+        <span${b.short ? ' class="dt-short"' : ''}>${esc(b.short ? t.short : t.balance)} <b>${money(Math.abs(b.balance))} eb</b></span>
+      </summary>
+      <div class="dt-breakdown">
+        <dl>${line(t.wallet, money(b.cash) + ' eb')}${expense(t.rent,b.homeCount,b.homePrice)}${expense(t.lifestyle,b.lifeCount,b.lifePrice)}</dl>
+        <p>${esc(b.period ? t.estimate : t.noMonth)}</p>
+        ${b.pending ? `<p>${esc(t.pending)} · <b>+${money(b.pending)} eb</b></p>` : ''}
+        ${b.nextPeriod ? `<p>${esc(t.projection)} ${b.nextPeriod} (+${money(b.nextTotal)} eb) · <b>${esc(funds(b.balance - b.nextTotal, t))}</b></p>` : ''}
+        <div class="dt-trial">
+          <label>${esc(t.tryCost)}<input type="text" inputmode="numeric" autocomplete="off" maxlength="15" placeholder="0" data-dt-cost></label>
+          <output data-dt-out aria-live="polite">${esc(t.tryHint)}</output>
+        </div>
+        ${jumps ? `<div class="dt-links">${jumps}</div>` : ''}
+      </div>
+    </details>`;
+  }
+
+  // The estimate is local to the open sheet. It is neither a wallet change nor an entry in the archive.
+  const doc = window.document;
+  // The manual cash field and lifestyle selects save in place. Keep the preview in sync
+  // without rebuilding the sheet or moving the keyboard out of the edited field.
+  doc?.addEventListener?.('change', e => {
+    const el = e.target;
+    if (!el?.isConnected || !el.matches?.('[data-cx-field="cash"], [data-living-period], [data-living-life], [data-living-home]')) return;
+    const c = window.App?.active?.(), lang = window.App?.lang?.();
+    if (!c) return;
+    // SheetTabs refreshes the budget and cash jump on these changes.
+    if (el.dataset.cxField === 'cash') {
+      const info = doc.querySelector('[data-living-summary]');
+      if (info && window.LifestyleTools) info.innerHTML = window.LifestyleTools.summary(c, lang, doc.querySelector('[data-living-period]')?.value);
+    } else window.GameCalendar?.refreshDue?.(c, lang);
+  });
+
   // ---- Jump links -------------------------------------------------------------------------------------------------
   // The targets are section ids; sheet-tabs.js already knows which tab owns each one ([data-hud-jump]).
   const JUMPS = [['sheet-calendar', 'calendar'], ['sheet-resources', 'money'], ['sheet-ip', 'ip'], ['sheet-hustle', 'hustle'], ['sheet-living', 'living'], ['sheet-drugs', 'drugs'], ['sheet-lifepath', 'story'], ['sheet-notes', 'notes']];
   function jumpNav(c, lang) {
     if (!c) return '';
-    const t = words(lang);
-    return `<nav class="dt-jump" aria-label="${esc(t.nav)}">${JUMPS.map(([id, key]) => `<button type="button" data-hud-jump="${id}">${esc(t[key])}${key === 'money' ? ` <b>${money(cashOf(c))} eb</b>` : ''}${key === 'calendar' && window.GameCalendar?.short?.(c, lang) ? ` <b>${esc(window.GameCalendar.short(c, lang))}</b>` : ''}</button>`).join('')}</nav>`;
+    const t = words(lang), date = window.GameCalendar?.short?.(c, lang);
+    const buttons = JUMPS.map(([id, key]) => {
+      const value = key === 'money' ? money(cashOf(c)) + ' eb' : key === 'calendar' ? date : '';
+      return `<button type="button" data-hud-jump="${id}">${esc(t[key])}${value ? ` <b>${esc(value)}</b>` : ''}</button>`;
+    }).join('');
+    return `<div class="dt-jump">${budgetHTML(c, lang)}<nav class="dt-links" aria-label="${esc(t.nav)}">${buttons}</nav></div>`;
   }
 
   // ---- Paying from a sheet ----------------------------------------------------------------------------------------
@@ -108,6 +193,21 @@
     const current = c => { try { return !!c && typeof ctx.isCurrent === 'function' && ctx.isCurrent(c) === true; } catch { return false; } };
     const refreshLater = () => { try { setTimeout(() => window.SheetTabs?.refreshHud?.(), UNDO_MS + 200); } catch { /* no timers: the chip changes on the next render */ } };
 
+    if (kind === 'bill') {
+      const c = ctx?.active, L = window.LifestyleTools, period = b.dataset.period;
+      if (ctx?.view !== 'sheet' || !current(c) || b.isConnected === false || c.id !== b.dataset.id ||
+          !period || period !== budget(c)?.first) return { handled: true, notify: t.stale };
+      const changed = period !== L.view(c).period;
+      const field = doc?.querySelector?.('[data-living-period]');
+      if (changed && !L.remember(c, { period })) return { handled: true, notify: t.stale };
+      // The form asks for the actual payment. This shortcut only fills in the month.
+      window.setTimeout?.(() => {
+        if (window.App?.active?.() !== c) return;
+        doc?.querySelector?.('.dt-jump [data-hud-jump="sheet-living"]')?.click();
+        doc?.getElementById?.('sheet-living')?.focus?.({ preventScroll: true });
+      }, 0);
+      return { handled: true, dirty: changed, rerender: changed || !!field && period !== field.value };
+    }
     if (kind === 'session' || kind === 'session-undo') {
       const c = ctx?.active;
       if (ctx?.view !== 'sheet' || !current(c)) return { handled: true, notify: t.stale };
@@ -147,5 +247,5 @@
     return { handled: false };
   }
 
-  window.Downtime = { startSession, undoSession, hudChip, jumpNav, payHTML, handle, JUMPS, reset() { offers.clear(); paid.clear(); lastSession = null; } };
+  window.Downtime = { startSession, undoSession, hudChip, jumpNav, payHTML, handle, budget, checkCost, JUMPS, reset() { offers.clear(); paid.clear(); lastSession = null; } };
 })();
